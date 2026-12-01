@@ -1,7 +1,7 @@
 import {EditorSelection, EditorState, type SelectionRange} from "@codemirror/state"
 import {EditorView, type ViewUpdate} from "@codemirror/view"
 import {clipboardFilter} from "./input"
-import {addsSelectionRange, mac, removeRangeAround, wordRangeAt} from "./touchselect"
+import {addsSelectionRange, extendsSelection, mac, removeRangeAround, wordRangeAt} from "./touchselect"
 
 /// CodeMirror's `MouseSelectionStyle` (what `EditorView.mouseSelectionStyle`
 /// providers, e.g. `rectangularSelection`, return).
@@ -108,7 +108,7 @@ export class MouseSelection {
 	constructor(private host: MouseHost, private startEvent: MouseEvent, private style: MouseSelectionStyle,
 		private mustSelect: boolean, clickCount: number, private onDestroy: () => void) {
 		this.lastEvent = startEvent
-		this.extend = startEvent.shiftKey
+		this.extend = extendsSelection(host.state, startEvent)
 		this.multiple = addsSelectionRange(host.state, startEvent)
 		this.dragging = clickCount == 1 && inMainSelection(host, startEvent) ? null : false
 		window.addEventListener("pointermove", this.move)

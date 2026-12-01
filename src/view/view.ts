@@ -1235,7 +1235,18 @@ export class CanvasView implements ScrollHost, InputHost {
 			if (x - this.surfaceRect().left < this.gutterWidth && this.hasFocus) this.input.element.blur()
 			return
 		}
+		this.tapMouseMove(x, y, e)
 		this.touchSelection.onTap(x, y, e)
+	}
+
+	/// After a tap, a browser fires compatibility mouse events at its
+	/// point, and a DOM editor's `hoverTooltip` starts from that
+	/// `mousemove` (it's how hover tooltips open by touch). Cancelling
+	/// touch `pointerdown`s suppresses them here, so the tap sends its
+	/// own, before the selection changes, as the browser would.
+	private tapMouseMove(x: number, y: number, e: PointerEvent) {
+		this.surface.dispatchEvent(new MouseEvent("mousemove", {bubbles: true, clientX: x, clientY: y,
+			shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey}))
 	}
 	claimTouch(x: number, y: number) { return this.touchSelection.claimTouch(x, y) }
 	// The text under sticky lines isn't what the finger is on.

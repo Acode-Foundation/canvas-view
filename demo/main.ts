@@ -11,7 +11,7 @@ import {crosshairCursor, Decoration, type DecorationSet, dropCursor, EditorView,
 	hoverTooltip, keymap, lineNumberMarkers, MatchDecorator, rectangularSelection, ViewPlugin, type ViewUpdate,
 	WidgetType} from "@codemirror/view"
 import {getCM, vim, Vim} from "@replit/codemirror-vim"
-import {CanvasView, completeWords, darkTheme, lightTheme, syntaxWorker, wordIndex} from "../src/index"
+import {CanvasView, clickExtendsSelection, completeWords, darkTheme, lightTheme, syntaxWorker, wordIndex} from "../src/index"
 import {type FixtureKind, makeFixture} from "./fixtures"
 import {fontFamily, guideOption, ligatureOption, mountSettings, readOnlyCompartment, setting, stickyOption, whitespaceOption} from "./settings"
 
@@ -408,7 +408,7 @@ window.view = view
 window.cmApi = {openSearchPanel, closeSearchPanel, currentCompletions, syntaxTree, foldable, EditorView, ViewPlugin, StateEffect, StateField, Decoration, WidgetType,
 	gutter, GutterMarker, gutterLineClass, lineNumberMarkers, RangeSet,
 	highlightWhitespace, breakpointState, HighlightStyle, syntaxHighlighting, highlightingFor, classHighlighter, tags, EditorState, javascript,
-	readOnlyCompartment, setDiagnostics, getCM, Vim, foldEffect, codeFolding}
+	readOnlyCompartment, setDiagnostics, getCM, Vim, foldEffect, codeFolding, hoverTooltip, clickExtendsSelection}
 window.createMs = created
 window.viewStart = viewStart
 let waitBackend = () => view.backend ? (window.ready = true) : requestAnimationFrame(waitBackend)

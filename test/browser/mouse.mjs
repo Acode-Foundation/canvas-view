@@ -134,6 +134,25 @@ await click(await at(beta, 0.1))
 await withKey("Shift", async () => click(await at(five, 0.1)))
 check("shift-click extends the selection", JSON.stringify(await ranges()) == JSON.stringify([[beta, five]]), JSON.stringify(await ranges()))
 
+// A consumer's clickExtendsSelection (Acode's quick tools Shift) replaces
+// the Shift check: its own modifier extends, and false turns Shift off.
+await page.evaluate(() => {
+	let {StateEffect, clickExtendsSelection} = window.cmApi
+	window.quickShift = false
+	window.shiftOff = false
+	view.dispatch({effects: StateEffect.appendConfig.of(clickExtendsSelection.of(e => !window.shiftOff && (e.shiftKey || window.quickShift)))})
+})
+await click(await at(beta, 0.1))
+await page.evaluate(() => { window.quickShift = true })
+await click(await at(five, 0.1))
+await page.evaluate(() => { window.quickShift = false })
+check("clickExtendsSelection extends a click", JSON.stringify(await ranges()) == JSON.stringify([[beta, five]]), JSON.stringify(await ranges()))
+await click(await at(beta, 0.1))
+await page.evaluate(() => { window.shiftOff = true })
+await withKey("Shift", async () => click(await at(five, 0.1)))
+await page.evaluate(() => { window.shiftOff = false })
+check("clickExtendsSelection can turn shift-click off", JSON.stringify(await ranges()) == JSON.stringify([[five, five]]), JSON.stringify(await ranges()))
+
 // ---- Double and triple clicks ---------------------------------------------------
 
 await page.mouse.click((await at(beta + 1)).x, (await at(beta + 1)).y, {clickCount: 1})

@@ -239,6 +239,25 @@ EditorView.domEventHandlers({
 Touch long presses select text instead; use `touchSelection.onMenu` for
 a touch menu.
 
+### On-screen modifiers
+
+Taps and clicks read CodeMirror's `EditorView.clickAddsSelectionRange`
+(Ctrl, Cmd on macOS) to add cursors, and canvas-view's
+`clickExtendsSelection` (Shift) to extend the selection. Provide them to
+map a toolbar modifier key:
+
+```ts
+import {clickExtendsSelection} from "@acode.app/canvas-view"
+
+EditorState.create({extensions: [
+	EditorView.clickAddsSelectionRange.of(e => e.ctrlKey || toolbar.ctrl),
+	clickExtendsSelection.of(e => e.shiftKey || toolbar.shift),
+]})
+```
+
+A tap also sends the `mousemove` a browser would, so `hoverTooltip`
+opens by touch as in a DOM editor.
+
 ### Word completion
 
 `completeWords` offers the document's words from an index that

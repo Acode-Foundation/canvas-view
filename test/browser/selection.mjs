@@ -513,6 +513,56 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	check("a plain tap goes back to one cursor", ranges == 1, JSON.stringify(ranges))
 }
 
+// A consumer's clickExtendsSelection (Acode's quick tools Shift) makes
+// a tap extend the selection, as a hardware Shift does.
+{
+	await page.evaluate(() => {
+		let {StateEffect, clickExtendsSelection} = window.cmApi
+		window.quickShift = false
+		view.dispatch({effects: StateEffect.appendConfig.of(clickExtendsSelection.of(e => e.shiftKey || window.quickShift))})
+	})
+	let a = await posOf(1, "beta"), b = await posOf(5, "zeta")
+	pt = await inChar(a, 0.1)
+	await tap(pt.x, pt.y)
+	await sleep(450)
+	await page.evaluate(() => { window.quickShift = true })
+	pt = await inChar(b, 0.1)
+	await tap(pt.x, pt.y)
+	await page.evaluate(() => { window.quickShift = false })
+	let s = await sel()
+	check("clickExtendsSelection extends a tap", s.from == a && s.to == b && s.mode == "selection", JSON.stringify(s))
+	await sleep(450)
+}
+
+// A tap opens hoverTooltip, which starts from the mouse events a browser
+// sends after a tap (suppressed by cancelling the touch, so re-sent).
+{
+	await page.evaluate(() => {
+		let {StateEffect, hoverTooltip} = window.cmApi
+		view.dispatch({effects: StateEffect.appendConfig.of(hoverTooltip((v, pos) => {
+			let word = v.state.wordAt(pos)
+			return word && {pos: word.from, end: word.to, create() {
+				let dom = document.createElement("div")
+				dom.className = "tap-hover"
+				dom.textContent = v.state.sliceDoc(word.from, word.to)
+				return {dom}
+			}}
+		}, {hoverTime: 100}))})
+	})
+	pt = await inChar(await posOf(2, "gamma") + 1)
+	await tap(pt.x, pt.y)
+	await sleep(400)
+	let shown = await page.evaluate(() => document.querySelector(".tap-hover")?.textContent ?? null)
+	check("a tap opens a hover tooltip", shown == "gamma", JSON.stringify(shown))
+	await sleep(450)
+	// (Line 1: the tooltip is below line 2, over the lines after it.)
+	pt = await inChar(await posOf(1, "alpha") + 1)
+	await tap(pt.x, pt.y)
+	await sleep(500)
+	shown = await page.evaluate(() => document.querySelector(".tap-hover")?.textContent ?? null)
+	check("a tap elsewhere moves the hover tooltip", shown == "alpha", JSON.stringify(shown))
+}
+
 // Long press on selected text picks it up; dragging moves it.
 {
 	let reset = () => page.evaluate(() => {

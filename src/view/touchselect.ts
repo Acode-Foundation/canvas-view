@@ -1,4 +1,4 @@
-import {CharCategory, EditorSelection, EditorState, findClusterBreak, type Transaction} from "@codemirror/state"
+import {CharCategory, EditorSelection, EditorState, Facet, findClusterBreak, type Transaction} from "@codemirror/state"
 import {EditorView} from "@codemirror/view"
 import {clipboardFilter} from "./input"
 import type {MagnifierConfig} from "./magnifier"
@@ -260,7 +260,7 @@ export class TouchSelection {
 			this.setMode("none")
 			return
 		}
-		if (e.shiftKey) {
+		if (extendsSelection(state, e)) {
 			this.select(state.selection.main.anchor, pos)
 			this.setMode("selection")
 			this.showMenu("selection", "end")
@@ -565,6 +565,21 @@ export function addsSelectionRange(state: EditorState, event: MouseEvent) {
 	if (!state.facet(EditorState.allowMultipleSelections)) return false
 	let facet = state.facet(EditorView.clickAddsSelectionRange)
 	return facet.length ? facet[0](event) : mac ? event.metaKey : event.ctrlKey
+}
+
+/// Decides whether a tap or click extends the main selection to the
+/// point, like Shift does by default. CodeMirror has no such facet
+/// (only `clickAddsSelectionRange`), so a consumer with an on-screen
+/// Shift (Acode's quick tools Shift) provides this one:
+/// `clickExtendsSelection.of(e => e.shiftKey || quickToolsShift)`.
+/// It replaces the Shift check, so returning false turns
+/// Shift-extending off. The first provider wins.
+export const clickExtendsSelection = Facet.define<(event: MouseEvent) => boolean>()
+
+/// `clickExtendsSelection`, defaulting to the Shift key.
+export function extendsSelection(state: EditorState, event: MouseEvent) {
+	let facet = state.facet(clickExtendsSelection)
+	return facet.length ? facet[0](event) : event.shiftKey
 }
 
 /// Remove the range around `pos` from a multi-range selection

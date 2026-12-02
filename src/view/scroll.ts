@@ -49,6 +49,15 @@ function axisVelocity(f: Axis, t: number) {
 	return f.distance / f.duration * 1000 * splineVelocity(t / f.duration)
 }
 
+/// A pause between wheel events that ends a wheel gesture (ms).
+/// macOS momentum events follow the swipe's without one.
+const WHEEL_GAP = 150
+/// Wheel distance (px) after which a gesture's axis is decided, and how
+/// much one axis must dominate to lock to it.
+const RAIL_DECIDE = 8
+const RAIL_RATIO = 2
+const enum Rail { Undecided, Free, X, Y }
+
 /// Touch slop in CSS px (ViewConfiguration's 8dp).
 const TOUCH_SLOP = 8
 /// Minimum and maximum fling velocity (ViewConfiguration, dp/s).
@@ -356,26 +365,61 @@ export class ScrollController {
 		return this.flinging
 	}
 
+	/// The current wheel gesture (events less than WHEEL_GAP apart,
+	/// momentum included). Like a browser latching a wheel gesture to one
+	/// scroller, the first event decides whether the whole gesture is the
+	/// view's: one that can't move it (at an edge, or nothing to scroll)
+	/// goes to the page, so two-finger swipes navigate back/forward and
+	/// the page scrolls, as over a DOM editor. `rail` locks a gesture to
+	/// one axis once its start clearly goes that way, like Chrome
+	/// (MouseWheelRailsFilterMac) and AppKit do for trackpads, whose
+	/// vertical swipes carry some horizontal motion.
+	private wheel: {own: boolean, rail: Rail, ax: number, ay: number} | null = null
+
 	private onWheel = (e: WheelEvent) => {
+		// Pinch zoom (ctrlKey on trackpads) is the browser's.
 		if (e.ctrlKey) return
-		e.preventDefault()
-		this.stop()
 		let unit = (e.deltaMode == 1 ? 20 : e.deltaMode == 2 ? this.host.surface.clientHeight : 1) * this.host.scrollSpeed
 		let dx = e.deltaX * unit, dy = e.deltaY * unit
 		if (e.shiftKey && !dx) {
 			dx = dy
 			dy = 0
 		}
+		let g = this.wheel
+		if (!g) g = this.wheel = {own: this.canScroll(dx, dy), rail: Rail.Undecided, ax: 0, ay: 0}
+		if (this.wheelTimer != null) clearTimeout(this.wheelTimer)
+		this.wheelTimer = setTimeout(this.endWheel, WHEEL_GAP)
+		if (!g.own) return
+		e.preventDefault()
+		this.stop()
+		if (g.rail == Rail.Undecided) {
+			g.ax += Math.abs(dx)
+			g.ay += Math.abs(dy)
+			if (g.ax + g.ay >= RAIL_DECIDE)
+				g.rail = g.ay > RAIL_RATIO * g.ax ? Rail.Y : g.ax > RAIL_RATIO * g.ay ? Rail.X : Rail.Free
+		}
+		// Undecided: follow the dominant axis so far, so the first events
+		// don't drift either.
+		let rail = g.rail == Rail.Undecided ? (g.ay >= g.ax ? Rail.Y : Rail.X) : g.rail
+		if (rail == Rail.Y) dx = 0
+		else if (rail == Rail.X) dy = 0
 		this.startScroll()
 		this.host.scrollTop += dy
 		this.host.scrollLeft += dx
 		this.host.noteInput(e.timeStamp)
 		this.host.requestFrame()
-		if (this.wheelTimer != null) clearTimeout(this.wheelTimer)
-		this.wheelTimer = setTimeout(() => {
-			this.wheelTimer = null
-			this.endScroll()
-		}, 150)
+	}
+
+	private canScroll(dx: number, dy: number) {
+		let h = this.host
+		return dy < 0 && h.scrollTop > 0 || dy > 0 && h.scrollTop < h.maxScrollTop ||
+			dx < 0 && h.scrollLeft > 0 || dx > 0 && h.scrollLeft < h.maxScrollLeft
+	}
+
+	private endWheel = () => {
+		this.wheelTimer = null
+		this.wheel = null
+		this.endScroll()
 	}
 
 	destroy() {

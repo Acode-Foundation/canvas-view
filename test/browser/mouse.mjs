@@ -460,6 +460,54 @@ await sleep(300)
 	check("context menu: none over the gutter", last && last.prevented && !last.menu, JSON.stringify(last))
 }
 
+// ---- Wheel and trackpad gestures ----------------------------------------------
+// Synthetic wheel events (cancelable, like the browser's first event of a
+// gesture), so `defaultPrevented` tells whether the page would get it.
+{
+	await page.evaluate(() => {
+		let long = "x".repeat(400)
+		view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: Array.from({length: 400}, (_, i) => `line ${i} ${long}`).join("\n")}})
+		view.scrollTop = 0
+		view.scrollLeft = 0
+	})
+	await frames()
+	/// Sends wheel events `ms` apart and returns which were cancelled and
+	/// where the view ended up; then waits for the gesture to end.
+	const gesture = (events, ms = 16) => page.evaluate(async (events, ms) => {
+		let prevented = []
+		for (let [dx, dy, extra] of events) {
+			let e = new WheelEvent("wheel", {deltaX: dx, deltaY: dy, deltaMode: 0, cancelable: true, bubbles: true, ...extra})
+			view.scrollDOM.dispatchEvent(e)
+			prevented.push(e.defaultPrevented)
+			await new Promise(r => setTimeout(r, ms))
+		}
+		await new Promise(r => setTimeout(r, 250))
+		return {prevented, top: view.scrollTop, left: view.scrollLeft}
+	}, events, ms)
+
+	let r = await gesture([[1, 20], [3, 20], [4, 25], [2, 30]])
+	check("wheel: a mostly vertical trackpad swipe scrolls vertically", r.top == 95 && r.prevented.every(p => p), JSON.stringify(r))
+	check("wheel: ...without horizontal drift", r.left == 0, JSON.stringify(r))
+	r = await gesture([[30, 2], [25, 3], [20, 1]])
+	check("wheel: a horizontal swipe locks to x", r.left == 75 && r.top == 95, JSON.stringify(r))
+	await page.evaluate(() => { view.scrollTop = 200; view.scrollLeft = 200 })
+	r = await gesture([[20, 20], [20, 20]])
+	check("wheel: a diagonal swipe moves both ways", r.left == 240 && r.top == 240, JSON.stringify(r))
+
+	await page.evaluate(() => { view.scrollTop = 0; view.scrollLeft = 0 })
+	r = await gesture([[0, -20], [0, -20]])
+	check("wheel: scrolling up at the top goes to the page", r.prevented.every(p => !p) && r.top == 0, JSON.stringify(r))
+	r = await gesture([[-30, 0], [-30, 0]])
+	check("wheel: a swipe right at the left edge goes to the page (back navigation)", r.prevented.every(p => !p), JSON.stringify(r))
+	// Latched: a gesture that started in the view stays the view's at the edge.
+	await page.evaluate(() => { view.scrollTop = 30 })
+	r = await gesture([[0, -20], [0, -20], [0, -20]])
+	check("wheel: a gesture reaching the edge stays the view's", r.top == 0 && r.prevented.every(p => p), JSON.stringify(r))
+	r = await gesture([[0, 20, {ctrlKey: true}]])
+	check("wheel: pinch zoom (ctrlKey) is the browser's", !r.prevented[0] && r.top == 0, JSON.stringify(r))
+	await reset()
+}
+
 await page.close()
 await browser.close()
 server.close()

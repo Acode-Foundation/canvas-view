@@ -306,6 +306,26 @@ check("atomic: typing after the deletion goes to the cursor", await line3() == "
 	}, docLen)
 }
 
+// Input handlers that dispatch an array of transactions, like the HTML
+// and JSX autoCloseTags.
+{
+	let htmlPage = await phonePage(browser)
+	await htmlPage.goto(`${server.url}/index.html?kind=html&lines=20&backend=${backend}&input=${input}&bare=1`)
+	await htmlPage.waitForFunction("window.ready === true")
+	await htmlPage.evaluate(() => {
+		let end = view.state.doc.length
+		view.dispatch({changes: {from: end, insert: "\n"}, selection: {anchor: end + 1}})
+		view.focus()
+	})
+	await htmlPage.keyboard.type("<section>")
+	let closed = await htmlPage.evaluate(() => {
+		let {head} = view.state.selection.main, line = view.state.doc.lineAt(head)
+		return {text: line.text, col: head - line.from}
+	})
+	check("autoCloseTags inserts the closing tag", closed.text == "<section></section>" && closed.col == 9, JSON.stringify(closed))
+	await htmlPage.close()
+}
+
 // Typing latency: key event to GPU submit, at 4x CPU throttling.
 await freshLine()
 await page.evaluate(() => { view.stats.length = 0; view.recordStats = true })

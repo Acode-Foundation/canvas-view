@@ -958,18 +958,28 @@ export class CanvasView implements ScrollHost, InputHost {
 
 	/// Apply transactions (bound, since CodeMirror commands destructure
 	/// `dispatch` from the view).
-	dispatch = (...specs: (Transaction | TransactionSpec)[]) => {
-		let tr = specs.length == 1 && specs[0] instanceof Transaction
-			? specs[0] : this.state.update(...specs as TransactionSpec[])
+	dispatch: {
+		(tr: Transaction): void
+		(trs: readonly Transaction[]): void
+		(...specs: TransactionSpec[]): void
+	} = (...input: (Transaction | readonly Transaction[] | TransactionSpec)[]) => {
+		let trs = input.length == 1 && input[0] instanceof Transaction ? [input[0]]
+			: input.length == 1 && Array.isArray(input[0]) ? input[0] as readonly Transaction[]
+			: [this.specTransaction(input as TransactionSpec[])]
+		if (this.config.dispatchTransactions) this.config.dispatchTransactions(trs, this)
+		else this.update(trs)
+	}
+
+	private specTransaction(specs: TransactionSpec[]) {
+		let tr = this.state.update(...specs)
 		// Pointer selections (taps, clicks, drags, handles) don't stop
 		// inside atomic ranges, as in CodeMirror's mouse selection.
-		if (tr.selection && !tr.docChanged && tr.isUserEvent("select.pointer") && !(specs[0] instanceof Transaction)) {
+		if (tr.selection && !tr.docChanged && tr.isUserEvent("select.pointer")) {
 			let atoms = this.atoms()
 			let sel = atoms.length ? skipAtomsForSelection(atoms, tr.selection) : tr.selection
-			if (sel != tr.selection) tr = this.state.update(...specs as TransactionSpec[], {selection: sel})
+			if (sel != tr.selection) tr = this.state.update(...specs, {selection: sel})
 		}
-		if (this.config.dispatchTransactions) this.config.dispatchTransactions([tr], this)
-		else this.update([tr])
+		return tr
 	}
 
 	update(trs: readonly Transaction[]) { this.applyUpdate(trs, 0) }

@@ -1,7 +1,9 @@
 import {expect, test} from "bun:test"
 import {EditorState} from "@codemirror/state"
 import {html} from "@codemirror/lang-html"
-import {javascript} from "@codemirror/lang-javascript"
+import {javascript, javascriptLanguage} from "@codemirror/lang-javascript"
+import {LanguageSupport} from "@codemirror/language"
+import {parseMixed} from "@lezer/common"
 import {classHighlighter} from "@lezer/highlight"
 import {SyntaxDriver} from "../src/view/syntax"
 
@@ -340,4 +342,30 @@ test("edits between canonical trees keep the parse's reuse in place", async () =
 	expect(driver.progress.treeLen).toBe(state.doc.length)
 	let ref = freshRuns(state, 1, state.doc.lines)
 	for (let n = 1; n <= state.doc.lines; n += 3) expect(namedRuns(driver, n)).toBe(namedRuns(ref, n))
+})
+
+// A file opening with a mixed-language parser (Acode's JavaScript is
+// wrapped for JSDoc): a mixed parse can't publish a partial tree, so the
+// parse before the first frame must stop at the end of the screen, not
+// the margin around it, or the screen is drawn without colors until the
+// whole margin is parsed (Acode#3008).
+test("a mixed-language file is colored on its first frame, before its margin is parsed", async () => {
+	let {makeFixture} = await import("../demo/fixtures")
+	let jsdoc = new LanguageSupport(javascriptLanguage.configure({wrap: parseMixed(() => null)}))
+	let state = EditorState.create({doc: makeFixture("js", 3000), extensions: jsdoc})
+	let driver = new SyntaxDriver(state, classHighlighter, () => {}, () => {})
+	let now = performance.now, t = 0
+	performance.now = () => (t += 0.05)
+	try {
+		// The screen is past what the state parsed when it was created.
+		driver.setVisible(state.doc.line(150).from, state.doc.line(3000).to, state.doc.line(190).to)
+		driver.workVisible()
+	} finally {
+		performance.now = now
+	}
+	let colored = 0
+	driver.runsFor(150, 190, (_n, runs, exact) => { if (runs && exact) colored++ })
+	expect(state.doc.line(150).from).toBeGreaterThan(3000)
+	expect(colored).toBe(41)
+	expect(driver.progress.treeLen).toBeLessThan(state.doc.line(3000).to)
 })

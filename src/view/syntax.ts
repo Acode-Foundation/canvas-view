@@ -128,6 +128,8 @@ export class SyntaxDriver {
 	private useCounter = 0
 	private visibleFrom = 0
 	private visibleTo = 0
+	/// Where the text actually on screen ends (`visibleTo` adds a margin).
+	private screenTo = 0
 	private scheduled = false
 	private destroyed = false
 	/// The syntax worker (`syntaxWorker`), the document it parses, and
@@ -165,6 +167,7 @@ export class SyntaxDriver {
 		// in one transaction): keep the visible range inside it.
 		this.visibleTo = Math.min(this.visibleTo, this.doc.length)
 		this.visibleFrom = Math.min(this.visibleFrom, this.visibleTo)
+		this.screenTo = Math.min(this.screenTo, this.visibleTo)
 		this.tree = Tree.empty
 		this.treeLen = 0
 		this.treeDoc = null
@@ -277,6 +280,7 @@ export class SyntaxDriver {
 		if (this.parser) {
 			this.visibleTo = Math.min(this.doc.length, changes.mapPos(this.visibleTo, 1))
 			this.visibleFrom = Math.min(this.visibleFrom, this.visibleTo)
+			this.screenTo = Math.min(this.visibleTo, changes.mapPos(this.screenTo, 1))
 			// CodeMirror's language field has already reparsed this change
 			// (it does in every transaction): use its tree rather than
 			// parsing the same text again. Otherwise re-parse the visible
@@ -393,8 +397,13 @@ export class SyntaxDriver {
 		}
 	}
 
-	/// Tell the driver which document range is visible (or about to be).
-	setVisible(from: number, to: number) {
+	/// Tell the driver which document range is visible (or about to be),
+	/// and where the text actually on screen ends (`screenTo`, by default
+	/// `to`).
+	setVisible(from: number, to: number, screenTo = to) {
+		screenTo = Math.min(screenTo, to)
+		if (from == this.visibleFrom && to == this.visibleTo && screenTo == this.screenTo) return
+		this.screenTo = screenTo
 		if (from == this.visibleFrom && to == this.visibleTo) return
 		this.visibleFrom = from
 		this.visibleTo = to
@@ -443,10 +452,15 @@ export class SyntaxDriver {
 	/// the user isn't scrolling or typing (a file opened, a tab switched
 	/// to). Called by the frame before drawing, so text and colors appear
 	/// together, rather than colors waiting for background slices to get
-	/// the thread. Only what's on screen is parsed here.
+	/// the thread. Only what's on screen is parsed here, not the margin
+	/// around it: a mixed-language parse can't publish a partial tree, so
+	/// one aimed past the screen gave nothing until it got there (a file
+	/// opened in Acode, whose JavaScript is mixed with JSDoc, was drawn
+	/// without colors for a frame or more on a slow phone, Acode#3008).
+	/// Background slices parse the margin right after.
 	workVisible() {
 		if (!this.parser || this.destroyed || this.scrolling()) return
-		let to = Math.min(this.visibleTo, this.doc.length)
+		let to = Math.min(this.screenTo, this.doc.length)
 		if (this.treeLen >= to || this.visibleFrom > this.treeLen + this.windowGap) return
 		if (this.workCanonical(performance.now() + VISIBLE_BUDGET, to)) this.version++
 	}

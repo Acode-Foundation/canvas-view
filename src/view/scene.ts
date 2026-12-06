@@ -131,7 +131,7 @@ export class Scene {
 	private stamp = 0
 	/// Lines known current for `stamp` (a contiguous range).
 	private ready = {stamp: -1, first: 1, last: 0}
-	private lastWant = {first: -1, last: -1}
+	private lastWant = {first: -1, last: -1, screen: -1}
 	private key: unknown[] = []
 	private rowsVersion = -1
 	private rowsDirty = false
@@ -231,10 +231,11 @@ export class Scene {
 		if (this.doc !== doc) this.stamp++
 		this.doc = doc
 		this.syncRows(doc)
-		if (wantFirst != this.lastWant.first || wantLast != this.lastWant.last) {
+		if (wantFirst != this.lastWant.first || wantLast != this.lastWant.last || needLast != this.lastWant.screen) {
 			this.lastWant.first = wantFirst
 			this.lastWant.last = wantLast
-			syntax.setVisible(doc.line(wantFirst).from, doc.line(wantLast).to)
+			this.lastWant.screen = needLast
+			syntax.setVisible(doc.line(wantFirst).from, doc.line(wantLast).to, doc.line(Math.min(needLast, wantLast)).to)
 		}
 		syntax.workVisible()
 		let changed = syntax.takeChanged()

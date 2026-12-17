@@ -22,12 +22,44 @@ export interface InputHost {
 	flushTreeSync(): void
 	/// CodeMirror `eventHandlers` from hosted plugins; true when handled.
 	runEventHandlers(type: string, event: Event): boolean
+	/// Where the lines around the selection are drawn, for an input
+	/// element laid out over them (see `TextareaInput`); null when the
+	/// cursor isn't on screen or the lines can't be mirrored.
+	inputLayout(): InputLayout | null
+}
+
+/// Geometry of the text around the selection, in CSS pixels relative
+/// to the surface.
+export interface InputLayout {
+	/// First and last document line to put in the element (they're
+	/// drawn one after another, each starting a row).
+	from: number
+	to: number
+	/// Column 0 of the first line's first row.
+	x: number
+	y: number
+	width: number
+	height: number
+	/// Wrapped lines wrap at `width`.
+	wrap: boolean
+	/// The surface's size. The element's box covers all of it (padding
+	/// around the text), so every point the keyboard's trackpad reaches
+	/// in the editor hits it: a point off it took the selection out of
+	/// the element.
+	surface: {width: number, height: number}
+	font: string
+	lineHeight: number
+	letterSpacing: number
+	tabSize: number
 }
 
 export interface TextInput {
 	readonly element: HTMLElement
 	readonly composing: boolean
 	readonly kind: "editcontext" | "textarea"
+	/// The element is laid out over the text (and hit-testable), so its
+	/// layout must follow scrolling (`layout`).
+	readonly mirrors: boolean
 	focus(): void
 	blur(): void
 	hasFocus(): boolean
@@ -35,14 +67,18 @@ export interface TextInput {
 	/// The view switched to an unrelated state (`setState`): drop
 	/// positions in the old document.
 	setState(state: EditorState): void
+	/// Where the text is drawn changed (scrolling, resizing, folding).
+	layout(): void
 	destroy(): void
 }
 
 /// Pick the best available input implementation.
-export function createInput(host: InputHost, prefer: "auto" | "editcontext" | "textarea" = "auto"): TextInput {
+/// `mirror`: lay the textarea out over the text (iOS, see
+/// `TextareaInput`).
+export function createInput(host: InputHost, prefer: "auto" | "editcontext" | "textarea" = "auto", mirror = false): TextInput {
 	let hasEC = typeof (window as any).EditContext == "function"
 	if (prefer != "textarea" && hasEC) return new EditContextInput(host)
-	return new TextareaInput(host)
+	return new TextareaInput(host, mirror)
 }
 
 /// Turn editor input (from either implementation) into a transaction,
@@ -239,6 +275,9 @@ function styleInputElement(el: HTMLElement) {
 		margin: "0", resize: "none", whiteSpace: "pre", caretColor: "transparent",
 		color: "transparent", background: "transparent", zIndex: "-1", pointerEvents: "none"
 	} satisfies Partial<CSSStyleDeclaration>)
+	// Laid out over the text (iOS), it's what a long press hits: no
+	// callout.
+	el.style.setProperty("-webkit-touch-callout", "none")
 	el.setAttribute("autocorrect", "off")
 	el.setAttribute("autocapitalize", "off")
 	el.setAttribute("spellcheck", "false")
@@ -259,6 +298,7 @@ const MIN_MARGIN = 500
 /// EditContextManager (MIT, https://codemirror.net).
 class EditContextInput implements TextInput {
 	readonly kind = "editcontext" as const
+	readonly mirrors = false
 	readonly element: HTMLElement
 	private context: any
 	private from = 0
@@ -473,6 +513,8 @@ class EditContextInput implements TextInput {
 		}
 	}
 
+	layout() {}
+
 	destroy() {
 		for (let type in this.handlers) this.context.removeEventListener(type, this.handlers[type])
 		this.detach()
@@ -485,6 +527,14 @@ class EditContextInput implements TextInput {
 /// holds the lines around the selection. Its content is diffed on every
 /// `input` event (including during IME compositions, so composed text
 /// shows immediately) and resynced after outside changes.
+///
+/// With `mirror` (iOS), while the cursor is on screen, the textarea
+/// holds the visible lines around it, laid out over the drawn text
+/// (font, line height, cell advance, tab size, wrap width), invisible
+/// but hit-testable. iOS's keyboard trackpad (holding the space bar,
+/// a second finger to select) moves the caret by hit-testing points in
+/// the focused element: in a 1px textarea every point was its start.
+/// Taps on it reach the view like taps on the canvas.
 class TextareaInput implements TextInput {
 	readonly kind = "textarea" as const
 	readonly element: HTMLTextAreaElement
@@ -493,8 +543,10 @@ class TextareaInput implements TextInput {
 	private composingFlag = false
 	private detach: () => void
 	private applying = false
+	/// The style key of the current layout ("" when not mirroring).
+	private layoutKey = ""
 
-	constructor(private host: InputHost) {
+	constructor(private host: InputHost, readonly mirrors = false) {
 		let el = this.element = document.createElement("textarea")
 		el.className = "cv-input"
 		styleInputElement(el)
@@ -503,6 +555,10 @@ class TextareaInput implements TextInput {
 		el.addEventListener("compositionstart", this.onCompositionStart)
 		el.addEventListener("compositionend", this.onCompositionEnd)
 		document.addEventListener("selectionchange", this.onSelectionChange)
+		if (mirrors) {
+			el.addEventListener("focus", this.onFocusChange)
+			el.addEventListener("blur", this.onFocusChange)
+		}
 		this.detach = attachCommon(host, host, el, () => this.composingFlag)
 		this.sync(host.state)
 	}
@@ -513,28 +569,80 @@ class TextareaInput implements TextInput {
 	blur() { this.element.blur() }
 	hasFocus() { return document.activeElement == this.element }
 
-	/// Fill the textarea with a few lines around the selection.
+	/// Fill the textarea with a few lines around the selection (or, when
+	/// mirroring, the visible lines around it).
 	private sync(state: EditorState) {
 		let doc = state.doc, main = state.selection.main
-		let first = doc.lineAt(main.from), last = doc.lineAt(main.to)
-		let from = doc.line(Math.max(1, first.number - 3)).from
-		let to = doc.line(Math.min(doc.lines, last.number + 3)).to
-		if (to - from > 8000) {
-			from = Math.max(first.from, main.from - 4000)
-			to = Math.min(last.to, main.to + 4000)
+		// Only a focused element takes the trackpad's points; an unfocused
+		// one stays out of the way.
+		let layout = this.mirrors && this.hasFocus() ? this.host.inputLayout() : null
+		let from: number, to: number
+		if (layout) {
+			from = doc.line(layout.from).from
+			to = doc.line(layout.to).to
+		} else {
+			let first = doc.lineAt(main.from), last = doc.lineAt(main.to)
+			from = doc.line(Math.max(1, first.number - 3)).from
+			to = doc.line(Math.min(doc.lines, last.number + 3)).to
+			if (to - from > 8000) {
+				from = Math.max(first.from, main.from - 4000)
+				to = Math.min(last.to, main.to + 4000)
+			}
 		}
 		this.from = from
 		this.value = doc.sliceString(from, to)
 		let el = this.element
 		if (el.value != this.value) el.value = this.value
-		el.setSelectionRange(main.from - from, main.to - from, main.head < main.anchor ? "backward" : "forward")
-		this.position()
+		// Unchanged selections aren't set again: iOS's keyboard trackpad
+		// is moving it.
+		let dir: "backward" | "forward" = main.head < main.anchor ? "backward" : "forward"
+		if (el.selectionStart != main.from - from || el.selectionEnd != main.to - from ||
+			el.selectionDirection != "none" && el.selectionDirection != dir)
+			el.setSelectionRange(main.from - from, main.to - from, dir)
+		if (layout) this.mirror(layout)
+		else this.position()
 	}
 
 	private position() {
+		if (this.layoutKey) {
+			this.layoutKey = ""
+			Object.assign(this.element.style, {
+				width: "1px", height: "1em", padding: "0", boxSizing: "", font: "", lineHeight: "", letterSpacing: "", tabSize: "",
+				whiteSpace: "pre", zIndex: "-1", pointerEvents: "none", clipPath: ""
+			} satisfies Partial<CSSStyleDeclaration>)
+		}
 		let rect = this.host.surface.getBoundingClientRect(), cursor = this.host.cursorRect()
 		if (cursor) placeInputElement(this.element, rect, cursor)
 	}
+
+	private mirror(l: InputLayout) {
+		let {width: w, height: h} = l.surface
+		let left = Math.min(0, l.x), top = Math.min(0, l.y)
+		let pad = [l.y - top, Math.max(0, w - l.x - l.width), Math.max(0, h - l.y - l.height), l.x - left]
+		let right = l.x + l.width + pad[1], bottom = l.y + l.height + pad[2]
+		// Clipped to the surface (the text may start above or left of it).
+		let clip = [-top, Math.max(0, right - w), Math.max(0, bottom - h), -left]
+		let key = [left, top, l.width, l.height, pad, l.wrap, l.font, l.lineHeight, l.letterSpacing, l.tabSize, clip].join()
+		if (key == this.layoutKey) return
+		this.layoutKey = key
+		Object.assign(this.element.style, {
+			transform: `translate(${left}px, ${top}px)`,
+			boxSizing: "content-box", width: l.width + "px", height: l.height + "px",
+			padding: pad.map(v => v + "px").join(" "),
+			font: l.font, lineHeight: l.lineHeight + "px", letterSpacing: l.letterSpacing + "px", tabSize: String(l.tabSize),
+			whiteSpace: l.wrap ? "pre-wrap" : "pre",
+			// Over the canvas, under block widgets (z-index 1).
+			zIndex: "0", pointerEvents: "auto",
+			clipPath: `inset(${clip.map(v => v + "px").join(" ")})`
+		} satisfies Partial<CSSStyleDeclaration>)
+	}
+
+	layout() {
+		if (!this.mirrors || this.composingFlag || !this.hasFocus()) return
+		this.sync(this.host.state)
+	}
+
+	private onFocusChange = () => { if (!this.composingFlag) this.sync(this.host.state) }
 
 	private onInput = (e: Event) => {
 		this.host.noteInput(e.timeStamp)
@@ -566,12 +674,53 @@ class TextareaInput implements TextInput {
 
 	private onSelectionChange = () => {
 		if (!this.hasFocus() || this.composingFlag || this.applying) return
-		let el = this.element, state = this.host.state
-		let anchor = this.from + (el.selectionDirection == "backward" ? el.selectionEnd : el.selectionStart)
-		let head = this.from + (el.selectionDirection == "backward" ? el.selectionStart : el.selectionEnd)
-		let main = state.selection.main
+		if (this.mirrors && this.selectionLeft()) return
+		let el = this.element, state = this.host.state, main = state.selection.main
+		let start = this.from + el.selectionStart, end = this.from + el.selectionEnd
+		// iOS reports no direction ("none"): a range keeping the main
+		// selection's anchor at its end was extended backward (the
+		// keyboard trackpad's second finger).
+		let backward = el.selectionDirection == "backward" ||
+			el.selectionDirection == "none" && start < end && end == main.anchor && start != main.anchor
+		let anchor = backward ? end : start, head = backward ? start : end
+		// Mirrored (iOS), a selection moved by the keyboard's trackpad:
+		// touch selection shows its grabbers for it, like the native one.
 		if (anchor != main.anchor || head != main.head)
-			this.host.dispatch({selection: EditorSelection.single(Math.min(anchor, state.doc.length), Math.min(head, state.doc.length)), userEvent: "select"})
+			this.host.dispatch({selection: EditorSelection.single(Math.min(anchor, state.doc.length), Math.min(head, state.doc.length)),
+				userEvent: this.mirrors ? "select.trackpad" : "select"})
+	}
+
+	/// iOS's keyboard trackpad doesn't keep its point in the focused
+	/// element: past the editor's edge, the document selection goes to
+	/// the page around it. Like a native text field scrolling under the
+	/// floating cursor, the cursor then moves a line that way (and is
+	/// scrolled into view), and the element gets its selection back.
+	private selectionLeft() {
+		let el = this.element, sel = document.getSelection(), node = sel?.anchorNode
+		if (!sel || !node || node == el || el.contains(node) ||
+			node == el.parentNode && (node.childNodes[sel.anchorOffset] == el || node.childNodes[sel.anchorOffset - 1] == el)) return false
+		let state = this.host.state, main = state.selection.main, line = state.doc.lineAt(main.head)
+		// The element covers the editor, so the point left past its top or
+		// bottom: the one nearer the cursor. Neither where the selection
+		// went (it lands in whatever text is drawn over the editor, a fixed
+		// header) nor its document order says which. Out past a side (an
+		// editor narrower than the page), the selection is only taken back.
+		let box = this.host.surface.getBoundingClientRect(), cursor = this.host.cursorRect()
+		let r = sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null
+		let side = r && (r.width || r.height) && r.bottom > box.top && r.top < box.bottom &&
+			(r.left < box.left && r.right <= box.left || r.right > box.right && r.left >= box.right)
+		let vv = window.visualViewport, bottom = vv ? Math.min(box.bottom, vv.offsetTop + vv.height) : box.bottom
+		let dir = side || !cursor ? 0 : cursor.top + cursor.height / 2 < (box.top + bottom) / 2 ? -1 : 1
+		let n = line.number + dir
+		if (dir && n >= 1 && n <= state.doc.lines) {
+			let next = state.doc.line(n), head = next.from + Math.min(next.length, main.head - line.from)
+			this.host.dispatch({selection: main.empty ? EditorSelection.cursor(head) : EditorSelection.range(main.anchor, head),
+				scrollIntoView: true, userEvent: "select.trackpad"})
+		}
+		// Back into the element (also when nothing moved).
+		let {from, to} = this.host.state.selection.main
+		if (this.hasFocus()) el.setSelectionRange(from - this.from, to - this.from)
+		return true
 	}
 
 	update(trs: readonly Transaction[]) {
@@ -587,6 +736,8 @@ class TextareaInput implements TextInput {
 		el.removeEventListener("compositionstart", this.onCompositionStart)
 		el.removeEventListener("compositionend", this.onCompositionEnd)
 		document.removeEventListener("selectionchange", this.onSelectionChange)
+		el.removeEventListener("focus", this.onFocusChange)
+		el.removeEventListener("blur", this.onFocusChange)
 		this.detach()
 		el.remove()
 	}

@@ -326,6 +326,123 @@ check("atomic: typing after the deletion goes to the cursor", await line3() == "
 	await htmlPage.close()
 }
 
+// iOS: the textarea is laid out over the drawn text while focused, so the
+// keyboard trackpad (holding the space bar) hit-tests real positions.
+if (input == "textarea") {
+	check("not mirrored off iOS", await page.evaluate(() => view.input.mirrors) == false)
+	let ios = await browser.newPage()
+	await ios.emulate({
+		viewport: {width: 412, height: 860, deviceScaleFactor: 3, isMobile: true, hasTouch: true},
+		userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+	})
+	let icdp = await ios.createCDPSession()
+	await ios.goto(`${server.url}/index.html?kind=js&lines=300&backend=${backend}&input=textarea&bare=1`)
+	await ios.waitForFunction("window.ready === true")
+	await sleep(200)
+	let iframes = () => ios.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 20)))))
+	check("ios: mirrors", await ios.evaluate(() => view.input.mirrors && view.input.kind == "textarea"))
+	check("ios: unfocused textarea stays out of the way", await ios.evaluate(() => view.input.element.style.pointerEvents) == "none")
+	await ios.evaluate(() => { view.scrollTop = 20 * view.defaultLineHeight })
+	await iframes()
+	let at = await ios.evaluate(() => {
+		let pos = view.state.doc.line(30).from + 6, c = view.coordsAtPos(pos)
+		return {x: c.left + 2, y: (c.top + c.bottom) / 2, pos}
+	})
+	await icdp.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x: at.x, y: at.y, id: 1}]})
+	await sleep(20)
+	await icdp.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []})
+	await iframes()
+	await sleep(50)
+	let st = await ios.evaluate(at => {
+		let el = view.input.element, hit = document.elementFromPoint(at.x, at.y)
+		return {focus: document.activeElement == el, head: view.state.selection.main.head, hit: hit == el, pe: el.style.pointerEvents,
+			first: view.state.doc.lineAt(view.input.from ?? 0).number, value: el.value.length}
+	}, at)
+	check("ios: a tap focuses and places the cursor", st.focus && st.head == at.pos, JSON.stringify(st))
+	check("ios: focused, the textarea is over the text", st.hit && st.pe == "auto", JSON.stringify(st))
+	// Its text sits where the canvas draws it: measure a copy of it.
+	let off = await ios.evaluate(() => {
+		let el = view.input.element, cs = getComputedStyle(el), box = el.getBoundingClientRect()
+		let div = document.createElement("div")
+		for (let p of ["font", "lineHeight", "letterSpacing", "tabSize", "whiteSpace", "paddingTop", "paddingLeft", "paddingRight", "paddingBottom", "boxSizing", "width", "height"])
+			div.style[p] = cs[p]
+		Object.assign(div.style, {position: "fixed", left: box.left + "px", top: box.top + "px", margin: "0", border: "0", visibility: "hidden"})
+		div.textContent = el.value
+		document.body.appendChild(div)
+		let base = view.input.element.value, from = view.state.doc.toString().indexOf(base), worst = 0, n = 0
+		for (let line = 22; line <= 34; line += 3) {
+			let l = view.state.doc.line(line)
+			for (let col of [0, 4, 9, 15]) {
+				if (col > l.length) continue
+				let r = document.createRange(), t = div.firstChild, o = l.from + col - from
+				r.setStart(t, o); r.setEnd(t, Math.min(o + 1, t.length))
+				let a = r.getClientRects()[0], c = view.coordsAtPos(l.from + col, 1)
+				if (!a || !c) continue
+				// x exactly; y as the middle of the row (a glyph box isn't the row's)
+				worst = Math.max(worst, Math.abs(a.left - c.left), Math.abs((a.top + a.bottom) / 2 - (c.top + c.bottom) / 2))
+				n++
+			}
+		}
+		div.remove()
+		return {worst, n}
+	})
+	check("ios: textarea text aligned with the drawn text", off.n > 10 && off.worst < 1.5, JSON.stringify(off))
+	// The trackpad moves the textarea's selection.
+	let sel = (a, b, dir) => ios.evaluate((a, b, dir) => {
+		let el = view.input.element, base = view.state.doc.toString().indexOf(el.value)
+		el.setSelectionRange(a - base, b - base, dir)
+		document.dispatchEvent(new Event("selectionchange"))
+		let m = view.state.selection.main
+		return {anchor: m.anchor, head: m.head}
+	}, a, b, dir)
+	let p32 = await ios.evaluate(() => view.state.doc.line(32).from + 8)
+	let r1 = await sel(p32, p32, "none")
+	check("ios: trackpad moves the cursor", r1.anchor == p32 && r1.head == p32, JSON.stringify(r1))
+	let r2 = await sel(p32 - 20, p32, "none")
+	check("ios: second finger selects backward from the cursor", r2.anchor == p32 && r2.head == p32 - 20, JSON.stringify(r2))
+	let r3 = await sel(p32, p32 + 7, "none")
+	check("ios: and forward", r3.anchor == p32 && r3.head == p32 + 7, JSON.stringify(r3))
+	let drawn = () => ios.evaluate(async () => {
+		await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+		return {mode: view.touchSelection.mode, handles: view.handleGlyphs.count, cursors: view.cursorRects.count}
+	})
+	let d1 = await drawn()
+	check("ios: a trackpad selection gets grabbers at both ends and no cursor", d1.mode == "selection" && d1.handles == 2 && d1.cursors == 0, JSON.stringify(d1))
+	await sel(p32 + 3, p32 + 3, "none")
+	let d2 = await drawn()
+	check("ios: a trackpad caret gets no grabbers", d2.mode == "none" && d2.handles == 0 && d2.cursors > 0, JSON.stringify(d2))
+	await sel(p32, p32 + 7, "none")
+	await ios.evaluate(() => view.dispatch({selection: {anchor: view.state.selection.main.anchor, head: view.state.selection.main.head + 1}, userEvent: "select"}))
+	let d3 = await drawn()
+	check("ios: a keyboard selection change drops them", d3.mode == "none" && d3.cursors > 0, JSON.stringify(d3))
+	// Past the editor's edge the document selection leaves the textarea:
+	// the cursor steps a line that way and the textarea gets it back.
+	let bottom = await ios.evaluate(() => {
+		let rows = Math.floor(view.scrollDOM.clientHeight / view.defaultLineHeight)
+		let n = view.lineBlockAtHeight(view.scrollTop + (rows - 2) * view.defaultLineHeight).from
+		let pos = view.state.doc.lineAt(n).from + 2
+		view.dispatch({selection: {anchor: pos}})
+		return {pos, line: view.state.doc.lineAt(pos).number}
+	})
+	await iframes()
+	let left = await ios.evaluate(() => {
+		let out = document.createElement("div")
+		out.textContent = "outside"
+		document.body.appendChild(out)
+		getSelection().collapse(out.firstChild, 0)
+		document.dispatchEvent(new Event("selectionchange"))
+		out.remove()
+		let el = view.input.element, h = view.state.selection.main.head, l = view.state.doc.lineAt(h)
+		return {line: l.number, col: h - l.from, len: l.length, focus: document.activeElement == el,
+			back: view.state.doc.toString().indexOf(el.value) + el.selectionStart == h}
+	})
+	check("ios: leaving past the bottom steps a line down", left.line == bottom.line + 1 && left.col == Math.min(2, left.len) && left.focus && left.back, JSON.stringify({left, bottom}))
+	await ios.evaluate(() => view.input.element.blur())
+	await iframes()
+	check("ios: blurred, the textarea leaves the text", await ios.evaluate(() => view.input.element.style.pointerEvents) == "none")
+	await ios.close()
+}
+
 // Typing latency: key event to GPU submit, at 4x CPU throttling.
 await freshLine()
 await page.evaluate(() => { view.stats.length = 0; view.recordStats = true })

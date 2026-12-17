@@ -274,6 +274,16 @@ doesn't decode, or lacks the language or has it configured differently
   browser scrolls it (despite `overflow: hidden`) to show a focused
   element past its edges, which moved the canvas and left a blank band
   (canvas-view#5).
+- **iOS keyboard trackpad** (hold the space bar to move the caret, a
+  second finger to select): WebKit hit-tests its points in the focused
+  element, so on iOS the focused textarea holds the visible lines
+  around the cursor laid out over the drawn text (font, line height,
+  cell advance, tab size), invisible but hit-testable, and covers the
+  whole editor. A touch `pointerdown` isn't cancelled there (that turns
+  the trackpad off). Past the editor's top or bottom the selection
+  leaves the element: the cursor steps a line that way, scrolling.
+  A trackpad selection gets the touch selection's grabbers (no cursor),
+  as iOS draws it.
 - `touch-action: none`: the view handles every pointer event and never
   uses native overflow scrolling, so **blank frames are impossible by
   construction**. Drags follow the finger 1:1; flings use Android's

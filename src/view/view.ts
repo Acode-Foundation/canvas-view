@@ -17,7 +17,7 @@ import {skipAtomicRanges, skipAtomsForSelection} from "./atomic"
 import {BlockLayer} from "./blocks"
 import {type CanvasWidgetSpec, DecoState, type PointDeco} from "./decorations"
 import {Gutters} from "./gutters"
-import {createInput, type InputHost, type TextInput} from "./input"
+import {createInput, type InputHost, type InputLayout, type TextInput} from "./input"
 import {ClusterKind, LineLayouts} from "./layout"
 import {lineSide, moveVisually, rtlChars} from "./bidi"
 import {LineModel, PieceKind, type TextDirectionMode, type VLine, type WrapIndent} from "./lines"
@@ -30,7 +30,7 @@ import {type LineRuns, SyntaxDriver} from "./syntax"
 import {CanvasTheme, type CanvasThemeSpec} from "./theme"
 import {ClassStyleReader, sameHighlighters, stateHighlighters} from "./highlight"
 import type {Highlighter} from "@lezer/highlight"
-import {TouchSelection, type TouchSelectionConfig, mac} from "./touchselect"
+import {TouchSelection, type TouchSelectionConfig, ios, mac} from "./touchselect"
 import {Magnifier} from "./magnifier"
 import {NativeContextMenu} from "./contextmenu"
 import {type BracketPair, bracketPairs} from "./pairguides"
@@ -545,7 +545,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		this.syntax.scrolling = () => this.interacting
 		this.scroller = new ScrollController(this)
 		this.computeMaxCols()
-		this.input = createInput(this, config.input)
+		this.input = createInput(this, config.input, ios)
 		this.contextMenu = new NativeContextMenu(this, this, {
 			writable: () => this.editable && !this.state.readOnly,
 			focus: () => this.focus(),
@@ -1269,7 +1269,10 @@ export class CanvasView implements ScrollHost, InputHost {
 		this.clearMarkerProxy()
 		this.touchSelection.onScrollStart()
 	}
-	onScrollEnd() { this.touchSelection.onScrollEnd() }
+	onScrollEnd() {
+		this.touchSelection.onScrollEnd()
+		this.scheduleInputLayout()
+	}
 
 	/// Gutter taps toggle folds; taps on fold placeholders unfold; taps
 	/// on other widgets are forwarded to their DOM as clicks.
@@ -1633,7 +1636,9 @@ export class CanvasView implements ScrollHost, InputHost {
 	private preventFocusLoss = (e: MouseEvent) => {
 		// A press inside the selection keeps its default: it may start a drag.
 		if (this.mouseSelection?.dragging === null) return
-		if (e.target != this.input.element && !this.blocks.contains(e.target)) e.preventDefault()
+		// A press on an input element laid out over the text (iOS) would
+		// move its caret there natively.
+		if ((e.target != this.input.element || this.input.mirrors) && !this.blocks.contains(e.target)) e.preventDefault()
 	}
 
 	/// Mouse click counting (pointer events carry no click count).
@@ -1659,7 +1664,9 @@ export class CanvasView implements ScrollHost, InputHost {
 			// keyboard (Acode issue #3056). Cancelling the touch's
 			// `pointerdown` suppresses the mouse events of its gestures,
 			// and with them that focus change. Taps still get their click.
-			if (e.target != this.input.element) e.preventDefault()
+			// Not on iOS: the keyboard's trackpad (holding the space bar)
+			// then does nothing, and WebKit has no such focus change.
+			if (e.target != this.input.element && !this.input.mirrors) e.preventDefault()
 			return
 		}
 		if (e.button == 0 && this.stickyClick(e.clientX, e.clientY, e)) return
@@ -1885,6 +1892,81 @@ export class CanvasView implements ScrollHost, InputHost {
 		let main = this.state.selection.main
 		let c = this.coordsAtPos(main.head, main.assoc)
 		return new DOMRect(c.left, c.top, 1, c.bottom - c.top)
+	}
+
+	/// The visible lines around the main selection, for an input element
+	/// laid out over them (iOS: the keyboard's trackpad hit-tests it).
+	/// Only lines drawn one after another, each starting a row (no
+	/// folds, block widgets or block replaces between them), in a
+	/// left-to-right paragraph.
+	inputLayout(): InputLayout | null {
+		let lines = this.lines
+		if (lines.direction != "ltr") return null
+		let doc = this.state.doc, main = this.state.selection.main
+		let stickyH = this.stickyMax ? Math.max(0, this.sticky.height) : 0
+		let firstRow = this.rowAtHeight(this.top + stickyH), lastRow = this.rowAtHeight(this.top + this.visibleHeight - 1)
+		let head = doc.lineAt(main.head).number, headRow = lines.rowOf(head)
+		if (headRow < firstRow || headRow > lastRow) return null
+		let plain = (n: number) => {
+			let vl = lines.vline(n)
+			return vl.first == n && vl.last == n && !vl.cover && !vl.inner && !vl.blocks
+		}
+		// Line n + 1 starts right below line n.
+		let next = (n: number) => lines.rowOf(n) + lines.rowsAt(n) == lines.rowOf(n + 1)
+		let budget = 8000
+		let from = head, to = head
+		if (!plain(head)) return null
+		// The selection's lines first (they may run off screen), then the
+		// visible ones around them.
+		for (let a = doc.lineAt(main.from).number; from > a; from--) if (!plain(from - 1) || !next(from - 1)) return null
+		for (let b = doc.lineAt(main.to).number; to < b; to++) if (!plain(to + 1) || !next(to)) return null
+		if (doc.line(to).to - doc.line(from).from > budget) return null
+		for (let up = true, down = true; up || down;) {
+			up &&= from > 1 && lines.rowOf(from - 1) >= firstRow && plain(from - 1) && next(from - 1) &&
+				doc.line(to).to - doc.line(from - 1).from <= budget
+			if (up) from--
+			down &&= to < doc.lines && lines.rowOf(to + 1) <= lastRow && plain(to + 1) && next(to) &&
+				doc.line(to + 1).to - doc.line(from).from <= budget
+			if (down) to++
+		}
+		let cw = this.cellWidth, lh = this.lineHeight, m = this.metrics, wrap = lines.wrap > 0
+		let width: number
+		if (wrap) {
+			width = lines.wrap * cw + 0.5
+		} else {
+			let cells = 0
+			for (let n = from; n <= to; n++) cells = Math.max(cells, lines.vline(n).width)
+			width = (Math.ceil(cells) + 2) * cw
+		}
+		let row = lines.rowOf(from)
+		return {
+			from, to, wrap, width,
+			x: this.contentLeft - this.left, y: this.rowTop(row) - this.top,
+			// A row to spare, so the element doesn't scroll its text if the
+			// browser wraps a line into one more row than the view.
+			height: (lines.rowOf(to) + lines.rowsAt(to) - row + 1) * lh,
+			surface: {width: this.width, height: this.height},
+			font: `${this.font.size}px ${this.font.family}`, lineHeight: lh,
+			letterSpacing: (m.cellWidthDev - m.advanceDev) / m.dpr, tabSize: this.tabSize
+		}
+	}
+
+	private inputLayoutKey = ""
+	private inputLayoutTimer: ReturnType<typeof setTimeout> | null = null
+
+	/// A mirroring input element follows where the text is drawn, in a
+	/// task after the frame once scrolling stops (never during a fling).
+	private scheduleInputLayout() {
+		if (!this.input.mirrors || this.inputLayoutTimer != null) return
+		let key = [this.top, this.left, this.width, this.height, this.visibleHeight, this.lineHeight, this.gutterWidth,
+			this.lines.version, this.sticky.height].join()
+		if (key == this.inputLayoutKey) return
+		this.inputLayoutTimer = setTimeout(() => {
+			this.inputLayoutTimer = null
+			if (this.destroyed || this.scroller.active) return
+			this.inputLayoutKey = key
+			this.input.layout()
+		}, 0)
 	}
 
 	// ---- EditorView-compatible surface ----------------------------------------
@@ -2228,6 +2310,9 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (animating) this.requestFrame()
 		if (!this.lines.identity && this.lines.dirty) this.scheduleIdleMeasure()
 		if (this.atlas.ligaturesWanted && !this.probeTimer) this.probeTimer = setTimeout(this.probeLigatures, 0)
+		if (!animating && !this.scroller.active) {
+			this.scheduleInputLayout()
+		}
 	}
 
 	private probeTimer: ReturnType<typeof setTimeout> | 0 = 0
@@ -4043,6 +4128,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (this.recoveryTimer != null) clearTimeout(this.recoveryTimer)
 		if (this.gutterClassTimer != null) clearTimeout(this.gutterClassTimer)
 		if (this.revealTimer != null) clearTimeout(this.revealTimer)
+		if (this.inputLayoutTimer != null) clearTimeout(this.inputLayoutTimer)
 		this.plugins.destroy()
 		this.classReader.destroy()
 		this.decos.destroy()

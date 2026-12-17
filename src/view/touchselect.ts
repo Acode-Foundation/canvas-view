@@ -531,7 +531,11 @@ export class TouchSelection {
 		let docChanged = trs.some(tr => tr.docChanged)
 		let selChanged = trs.some(tr => tr.selection)
 		if (!docChanged && !selChanged) return
-		if (this.mode != "none") this.setMode("none")
+		// iOS's keyboard trackpad selecting (a second finger): grabbers at
+		// both ends and no cursor, as iOS draws it in a text field.
+		let trackpad = !docChanged && trs.some(tr => tr.isUserEvent("select.trackpad"))
+		let mode: TouchSelection["mode"] = trackpad && !this.host.state.selection.main.empty ? "selection" : "none"
+		if (this.mode != mode) this.setMode(mode)
 		this.hideMenu()
 	}
 

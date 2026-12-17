@@ -437,6 +437,98 @@ if (input == "textarea") {
 			back: view.state.doc.toString().indexOf(el.value) + el.selectionStart == h}
 	})
 	check("ios: leaving past the bottom steps a line down", left.line == bottom.line + 1 && left.col == Math.min(2, left.len) && left.focus && left.back, JSON.stringify({left, bottom}))
+	// iOS lifts a drag from a long press on a draggable element: the
+	// surface is draggable while there's a selection, and a drag only
+	// takes text selected before the finger went down, pressed on.
+	let word = await ios.evaluate(async () => {
+		let n = 30
+		while (!/\w/.test(view.state.doc.line(n).text)) n++
+		let l = view.state.doc.line(n), m = /\w+/.exec(l.text), from = l.from + m.index, to = from + m[0].length
+		view.dispatch({selection: {anchor: from, head: to}})
+		await new Promise(r => setTimeout(r, 20))
+		let c = view.coordsAtPos(from + 1)
+		return {n, from, word: m[0], before: l.text, x: c.left + 1, y: (c.top + c.bottom) / 2, draggable: view.scrollDOM.draggable}
+	})
+	check("ios: the surface is draggable while there's a selection", word.draggable, JSON.stringify(word))
+	let iosDrag = (x, y, target) => ios.evaluate((x, y, target, n) => {
+		let dt = new DataTransfer()
+		let fire = (type, el, x, y) => {
+			let e = new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y})
+			el.dispatchEvent(e)
+			return e.defaultPrevented
+		}
+		let refused = fire("dragstart", view.scrollDOM, x, y)
+		if (refused) return {refused}
+		let data = dt.getData("text/plain"), line = view.state.doc.line(target), t = view.coordsAtPos(line.to)
+		let tx = t.left + 4, ty = (t.top + t.bottom) / 2, el = document.elementFromPoint(tx, ty)
+		let entered = fire("dragenter", el, tx, ty)
+		fire("dragover", el, tx, ty)
+		fire("drop", el, tx, ty)
+		fire("dragend", view.scrollDOM, 0, 0)
+		return {refused, data, entered, src: view.state.doc.line(n).text, dst: view.state.doc.line(target).text, target: line.text}
+	}, x, y, target, word.n)
+	let touch = async (type, x, y) => icdp.send("Input.dispatchTouchEvent", {type, touchPoints: type == "touchCancel" ? [] : [{x, y, id: 2}]})
+	// iOS lifts no drag while a text field has focus, and only from a
+	// mousedown it may send: a press held on the selection lets go of
+	// focus, the long press claims the gesture, and WebKit's synthetic
+	// mousedown isn't cancelled. Lifted without a drag, focus comes back.
+	let mousedown = () => ios.evaluate(() => {
+		let e = new MouseEvent("mousedown", {bubbles: true, cancelable: true})
+		view.canvas.dispatchEvent(e)
+		return e.defaultPrevented
+	})
+	await ios.evaluate(() => view.focus())
+	let plainDown = await mousedown()
+	await touch("touchStart", word.x, word.y)
+	await new Promise(r => setTimeout(r, 330))
+	let held = await ios.evaluate(() => ({focus: view.hasFocus, lifting: view.touchSelection.lifting}))
+	await new Promise(r => setTimeout(r, 270))
+	let lift = await ios.evaluate(() => ({focus: view.hasFocus, lifting: view.touchSelection.lifting}))
+	let liftDown = await mousedown()
+	await touch("touchEnd", word.x, word.y)
+	await new Promise(r => setTimeout(r, 30))
+	let after = await ios.evaluate(() => {
+		let m = view.state.selection.main
+		return {focus: view.hasFocus, from: m.from, to: m.to, lifting: view.touchSelection.lifting}
+	})
+	check("ios: a press held on the selection lets go of focus", !held.focus && !held.lifting, JSON.stringify(held))
+	check("ios: the long press on the selection claims a lift", lift.lifting && !lift.focus, JSON.stringify(lift))
+	check("ios: the drag's mousedown isn't cancelled while lifting", plainDown && !liftDown, JSON.stringify({plainDown, liftDown}))
+	check("ios: lifted without a drag, focus and the selection come back", after.focus && !after.lifting &&
+		after.from == word.from && after.to == word.from + word.word.length, JSON.stringify({after, word}))
+	// A finger held on a phone drifts: past the usual 8px slop, a press on
+	// the selection still lifts instead of scrolling; elsewhere it scrolls.
+	let drift = async (x, y) => {
+		let top = await ios.evaluate(() => (view.focus(), view.scrollDOM.scrollTop))
+		await touch("touchStart", x, y)
+		for (let i = 1; i <= 4; i++) {
+			await new Promise(r => setTimeout(r, 40))
+			await touch("touchMove", x + (i % 2 ? 5 : -2), y + 4 * i)
+		}
+		await new Promise(r => setTimeout(r, 560))
+		let r = await ios.evaluate(top => ({lifting: view.touchSelection.lifting, focus: view.hasFocus, scrolled: view.scrollDOM.scrollTop != top}), top)
+		await touch("touchEnd", x + 2, y + 16)
+		await new Promise(r => setTimeout(r, 30))
+		await ios.evaluate(top => view.scrollDOM.scrollTop = top, top)
+		return r
+	}
+	let drifted = await drift(word.x, word.y)
+	check("ios: a press on the selection that drifts 16px still lifts", drifted.lifting && !drifted.focus && !drifted.scrolled, JSON.stringify(drifted))
+	let lh = await ios.evaluate(() => view.defaultLineHeight)
+	let driftedOff = await drift(word.x, word.y + 4 * lh)
+	check("ios: the same drift off the selection scrolls", !driftedOff.lifting && driftedOff.scrolled, JSON.stringify(driftedOff))
+	await ios.evaluate(w => view.dispatch({selection: {anchor: w.from, head: w.from + w.word.length}}), word)
+	// Pressed elsewhere: the press would select a word, so no drag.
+	await touch("touchStart", word.x, word.y + 3 * (await ios.evaluate(() => view.defaultLineHeight)))
+	let offSel = await iosDrag(word.x, word.y + 3 * (await ios.evaluate(() => view.defaultLineHeight)), 36)
+	await touch("touchCancel")
+	check("ios: a press off the selection doesn't drag", offSel.refused, JSON.stringify(offSel))
+	await ios.evaluate(() => view.dispatch({selection: {anchor: view.state.selection.main.anchor, head: view.state.selection.main.head}}))
+	await touch("touchStart", word.x, word.y)
+	let moved = await iosDrag(word.x, word.y, 36)
+	await touch("touchCancel")
+	check("ios: a long press on the selection drags its text out", !moved.refused && moved.data == word.word, JSON.stringify({moved, word}))
+	check("ios: dropped in the editor, it moves", moved.entered && moved.dst == moved.target + word.word && moved.src == word.before.replace(word.word, ""), JSON.stringify({moved, word}))
 	await ios.evaluate(() => view.input.element.blur())
 	await iframes()
 	check("ios: blurred, the textarea leaves the text", await ios.evaluate(() => view.input.element.style.pointerEvents) == "none")

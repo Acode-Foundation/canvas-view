@@ -75,13 +75,18 @@ export interface TouchSelectionHost {
 	/// Show (or hide, with null) the drop cursor of a text drag.
 	setDropPos(pos: number | null): void
 	requestFrame(): void
+	readonly hasFocus: boolean
 	focus(): void
+	/// Let the input element lose focus (iOS, before a platform drag).
+	releaseFocus(): void
 }
 
 const TAP_INTERVAL = 400
 /// Handle hit areas extend this much (relative to the size) beyond the
 /// drawn shape, so they are easy to grab.
 const HIT_SLOP = 0.6
+/// How far an iOS grabber's touch area reaches into the selected text (px).
+const IOS_INNER_SLOP = 3
 const AUTOSCROLL_ZONE = 1.2
 
 /// Touch selection mechanics in the style of Acode's Ace touch handler
@@ -102,7 +107,7 @@ export class TouchSelection {
 	private menuTrigger: "cursor" | "selection" = "selection"
 	private cursorTimer: ReturnType<typeof setTimeout> | null = null
 	private lastTap = {time: 0, pos: -1, count: 0}
-	private drag: {kind: HandleKind | "extend" | "text", dx: number, dy: number, x: number, y: number, moved: boolean,
+	private drag: {kind: HandleKind | "extend" | "text" | "lift", dx: number, dy: number, x: number, y: number, moved: boolean,
 		/// The selection end that stays put (for "extend": the pressed
 		/// word; for "text": the dragged range).
 		fixed: number, fixedTo: number} | null = null
@@ -119,6 +124,11 @@ export class TouchSelection {
 	}
 
 	get dragging() { return !!this.drag }
+	/// A long press on the selection waits for iOS to lift it.
+	get lifting() { return this.drag?.kind == "lift" }
+	/// iOS: a press held on the selection released focus for a platform
+	/// drag (`onPressHold`); `focused`: the editor had it.
+	private lift: {focused: boolean} | null = null
 
 	private setMode(mode: TouchSelection["mode"]) {
 		if (mode != this.mode) {
@@ -227,7 +237,12 @@ export class TouchSelection {
 	private hitHandle(x: number, y: number): HandleKind | null {
 		for (let {kind} of this.handles()) {
 			let r = this.handleRect(kind), pad = this.handleSize * HIT_SLOP
-			if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad / 2 && y <= r.bottom + pad) return kind
+			// iOS grabbers reach outward, away from the selected text: a
+			// press on the text itself is a lift (a drag to other apps), and
+			// a short word's text was all grabber.
+			let inner = this.style == "ios" && kind != "cursor" ? IOS_INNER_SLOP : pad
+			let left = kind == "end" ? inner : pad, right = kind == "start" ? inner : pad
+			if (x >= r.left - left && x <= r.right + right && y >= r.top - pad / 2 && y <= r.bottom + pad) return kind
 		}
 		return null
 	}
@@ -322,11 +337,25 @@ export class TouchSelection {
 
 	onLongPress(x: number, y: number): boolean {
 		let pos = this.host.posAtClient(x, y)
-		this.host.focus()
 		let state = this.host.state
+		let main = state.selection.main
+		// On iOS the platform lifts the selection itself, as a drag that can
+		// go to other apps too (`TextDragDrop`; dropped in the editor, it
+		// moves). The press let go of focus already (`onPressHold`); this
+		// only keeps the release from being a tap.
+		if (ios && !main.empty && this.onSelection(pos, x)) {
+			if (!this.lift) {
+				this.lift = {focused: this.host.hasFocus}
+				this.host.releaseFocus()
+			}
+			this.hideMenu(true)
+			this.drag = {kind: "lift", dx: 0, dy: 0, x, y, moved: false, fixed: main.from, fixedTo: main.to}
+			this.lastTap.count = 0
+			return true
+		}
+		this.host.focus()
 		// A long press on the selected text picks it up: dragging moves
 		// it (like Android's text fields), releasing in place keeps it.
-		let main = state.selection.main
 		if (!state.readOnly && !main.empty && this.onSelection(pos, x)) {
 			this.hideMenu()
 			this.setMode("none")
@@ -347,9 +376,33 @@ export class TouchSelection {
 		return true
 	}
 
+	/// iOS: a touch starting at (x, y) may become a lift of the selection.
+	pressOnSelection(x: number, y: number) {
+		let main = this.host.state.selection.main
+		return ios && !main.empty && this.onSelection(this.host.posAtClient(x, y), x)
+	}
+
+	/// iOS lifts a platform drag (to other apps too, `TextDragDrop`) from
+	/// a press held on the selection, but never while a text field has
+	/// focus, deciding 300-400ms into the press: so the input lets go of
+	/// focus first (the keyboard closes, as when switching to another
+	/// app). It gets it back if the touch ends any other way.
+	onPressHold(x: number, y: number) {
+		if (this.lift || !this.pressOnSelection(x, y)) return
+		this.lift = {focused: this.host.hasFocus}
+		this.host.releaseFocus()
+	}
+
+	/// Cancelled: iOS took the touch for its drag; the drop focuses.
+	onPressEnd(cancelled: boolean) {
+		let lift = this.lift
+		this.lift = null
+		if (lift && !cancelled && lift.focused) this.host.focus()
+	}
+
 	gestureMove(x: number, y: number) {
 		let d = this.drag
-		if (!d) return
+		if (!d || d.kind == "lift") return
 		if (!d.moved && Math.hypot(x - d.x, y - d.y) < 4) return
 		if (!d.moved) {
 			d.moved = true
@@ -462,6 +515,11 @@ export class TouchSelection {
 		this.endMagnifier()
 		cancelAnimationFrame(this.autoscrollFrame)
 		if (!d) return
+		if (d.kind == "lift") {
+			// Cancelled: iOS lifted it (the drop dispatches the rest).
+			if (!cancelled) this.showMenu("selection", "end")
+			return
+		}
 		if (d.kind == "text") {
 			this.host.setDropPos(null)
 			if (d.moved && !cancelled) this.dropText(d.fixed, d.fixedTo, this.host.posAtClient(d.x, d.y))

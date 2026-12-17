@@ -793,6 +793,16 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	check("ios: grabbers are caret-tall bars with a knob above the start and below the end",
 		st.h > lh && en.h > lh && st.w < lh && st.top < en.top, JSON.stringify({st, en, lh}))
 	check("ios: grabbers are drawn", await handlePixels("start") > 0.1 && await handlePixels("end") > 0.1)
+	// Grabbers reach outward: a press on the word's text, next to either
+	// end, isn't a grab (it lifts the text), on the bars it is.
+	let near = [await at(p + 1), await at(p + 4)]
+	let hits = await page.evaluate((near, st, en) => {
+		let ts = view.touchSelection, hit = (x, y) => ts["hitHandle"](x, y)
+		return {text: near.map(q => hit(q.x, q.y)), start: hit(st.x, st.y), end: hit(en.x, en.y),
+			outside: [hit(st.x - 12, st.y), hit(en.x + 12, en.y)]}
+	}, near, st, en)
+	check("ios: the selected text isn't grabber, the bars and past them are", hits.text.every(h => h == null) &&
+		hits.start == "start" && hits.end == "end" && hits.outside[0] == "start" && hits.outside[1] == "end", JSON.stringify(hits))
 	// Dragging the end bar extends the selection, with a capsule loupe.
 	let target = await at(await posOf(12, "cache.get", true))
 	await touch("touchStart", en.x, en.y)

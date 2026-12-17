@@ -14,6 +14,11 @@ export interface MouseSelectionStyle {
 export interface MouseHost {
 	readonly state: EditorState
 	readonly surface: HTMLElement
+	/// The text input element: a drag of its selection (iOS, where it's
+	/// laid out over the text) is handled like the surface's.
+	readonly inputElement: HTMLElement
+	/// A touch is dragging a selection handle or extending a selection.
+	readonly touchBusy: boolean
 	readonly lineHeight: number
 	readonly font: {family: string, size: number}
 	readonly dark: boolean
@@ -210,9 +215,17 @@ export class TextDragDrop {
 	/// The range being dragged out of this editor.
 	dragged: SelectionRange | null = null
 	private scrollTime = 0
+	/// iOS: the surface stays draggable while there's a selection
+	/// (`setTouchDrag`).
+	private touchDrag = false
+	/// A mouse press inside the selection made the surface draggable.
+	private mousePrepared = false
+	/// The selection when the last touch went down.
+	private pressRange: SelectionRange | null = null
 
 	constructor(private host: MouseHost) {
 		let el = host.surface
+		el.addEventListener("pointerdown", this.onPointerDown, true)
 		el.addEventListener("dragstart", this.onDragStart)
 		el.addEventListener("dragenter", this.onDragEnter)
 		el.addEventListener("dragover", this.onDragOver)
@@ -225,6 +238,7 @@ export class TextDragDrop {
 	/// native drag from the surface (the press isn't cancelled), and
 	/// return focus to the editor right after the browser moves it.
 	prepare() {
+		this.mousePrepared = true
 		this.host.surface.draggable = true
 		this.host.holdFocus(true)
 		setTimeout(() => {
@@ -233,9 +247,46 @@ export class TextDragDrop {
 		}, 0)
 	}
 
+	/// iOS lifts a drag from a long press on a draggable element (the
+	/// canvas holds no text selection of its own to drag), so the surface
+	/// stays draggable while the editor has a selection, and `dragstart`
+	/// refuses presses that aren't on it.
+	setTouchDrag(on: boolean) {
+		if (on == this.touchDrag) return
+		this.touchDrag = on
+		if (!this.dragged && !this.mousePrepared) this.host.surface.draggable = on
+	}
+
+	/// Back to rest after a mouse press or a drag.
+	release() {
+		this.mousePrepared = false
+		this.host.surface.draggable = this.touchDrag
+	}
+
+	private onPointerDown = (e: PointerEvent) => {
+		if (e.pointerType == "touch") this.pressRange = this.host.state.selection.main
+	}
+
+	/// A touch drag (iOS) only takes text that was selected before the
+	/// finger went down, from a press on it: a long press elsewhere
+	/// selects a word first (touch selection), which must not lift.
+	private touchDragAllowed(e: DragEvent) {
+		let range = this.host.state.selection.main, press = this.pressRange
+		if (range.empty || this.host.touchBusy || !press || press.from != range.from || press.to != range.to) return false
+		if (!e.clientX && !e.clientY) return true
+		let pos = this.host.posAtClient(e.clientX, e.clientY)
+		return pos >= range.from && pos <= range.to
+	}
+
 	private onDragStart = (e: DragEvent) => {
 		let host = this.host
-		if (e.target != host.surface) return
+		// On iOS the drag comes from the surface or the input element over
+		// the text, and can go to other apps.
+		if (e.target != host.surface && e.target != host.inputElement) return
+		if (this.touchDrag && !this.mousePrepared && !this.touchDragAllowed(e)) {
+			e.preventDefault()
+			return
+		}
 		if (host.runEventHandlers("dragstart", e)) return
 		let range = host.state.selection.main
 		this.dragged = range
@@ -357,12 +408,13 @@ export class TextDragDrop {
 	private onDragEnd = (e: DragEvent) => {
 		this.host.runEventHandlers("dragend", e)
 		this.dragged = null
-		this.host.surface.draggable = false
+		this.release()
 		this.host.setDropPos(null)
 	}
 
 	destroy() {
 		let el = this.host.surface
+		el.removeEventListener("pointerdown", this.onPointerDown, true)
 		el.removeEventListener("dragstart", this.onDragStart)
 		el.removeEventListener("dragenter", this.onDragEnter)
 		el.removeEventListener("dragover", this.onDragOver)

@@ -285,7 +285,13 @@ doesn't decode, or lacks the language or has it configured differently
   A trackpad selection gets the touch selection's grabbers (no cursor),
   as iOS draws it.
 - **Drag and drop with other iOS apps:** `dragenter` is accepted too
-  (WebKit decides from it), so text dragged in from another app drops.
+  (WebKit decides from it). Out, iOS lifts a drag from a long press on
+  a draggable element, never while a text field has focus, and starts
+  it with a synthetic `mousedown` that must not be cancelled: the
+  surface is draggable while there's a selection, a press held on it
+  (24px of slop: a held finger drifts) lets go of focus (250ms, before
+  iOS decides), and the drag's `mousedown` goes through. Dropped in the
+  editor, it moves.
 - `touch-action: none`: the view handles every pointer event and never
   uses native overflow scrolling, so **blank frames are impossible by
   construction**. Drags follow the finger 1:1; flings use Android's

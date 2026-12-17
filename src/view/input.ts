@@ -276,7 +276,8 @@ function styleInputElement(el: HTMLElement) {
 		color: "transparent", background: "transparent", zIndex: "-1", pointerEvents: "none"
 	} satisfies Partial<CSSStyleDeclaration>)
 	// Laid out over the text (iOS), it's what a long press hits: no
-	// callout.
+	// callout. A long press on its selection may start the platform's
+	// text drag (to other apps), handled by the view's drag-and-drop.
 	el.style.setProperty("-webkit-touch-callout", "none")
 	el.setAttribute("autocorrect", "off")
 	el.setAttribute("autocapitalize", "off")

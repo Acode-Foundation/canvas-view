@@ -557,6 +557,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		this.mouseHost = {
 			get state() { return view.state },
 			surface: this.scrollDOM,
+			get inputElement() { return view.input.element },
 			get lineHeight() { return view.lineHeight },
 			get font() { return view.font },
 			get dark() { return view.theme.dark },
@@ -571,7 +572,8 @@ export class CanvasView implements ScrollHost, InputHost {
 			focus: () => this.focus(),
 			holdFocus: hold => this.holdFocus(hold),
 			runEventHandlers: (type, e) => this.runEventHandlers(type, e),
-			setDropPos: pos => this.setDropPos(pos)
+			setDropPos: pos => this.setDropPos(pos),
+			get touchBusy() { return view.touchSelection.dragging && !view.touchSelection.lifting }
 		}
 		this.dragDrop = new TextDragDrop(this.mouseHost)
 
@@ -1037,6 +1039,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (trs.length) {
 			this.input.update(trs, startState)
 			this.touchSelection.onUpdate(trs)
+			if (ios) this.dragDrop.setTouchDrag(!this.state.selection.main.empty)
 		}
 		this.mouseSelection?.update(vu)
 		if (vu.docChanged && this.dropPos != null) this.dropPos = vu.changes.mapPos(this.dropPos)
@@ -1261,6 +1264,9 @@ export class CanvasView implements ScrollHost, InputHost {
 	claimTouch(x: number, y: number) { return this.touchSelection.claimTouch(x, y) }
 	// The text under sticky lines isn't what the finger is on.
 	onLongPress(x: number, y: number) { return !this.stickyAt(x, y) && this.touchSelection.onLongPress(x, y) }
+	onPressHold(x: number, y: number) { if (!this.stickyAt(x, y)) this.touchSelection.onPressHold(x, y) }
+	liftable(x: number, y: number) { return !this.stickyAt(x, y) && this.touchSelection.pressOnSelection(x, y) }
+	onPressEnd(cancelled: boolean) { this.touchSelection.onPressEnd(cancelled) }
 	gestureMove(x: number, y: number) { this.touchSelection.gestureMove(x, y) }
 	gestureEnd(x: number, y: number, cancelled = false) { this.touchSelection.gestureEnd(x, y, cancelled) }
 	foreignTarget(target: EventTarget | null) { return this.blocks.contains(target) }
@@ -1636,6 +1642,10 @@ export class CanvasView implements ScrollHost, InputHost {
 	private preventFocusLoss = (e: MouseEvent) => {
 		// A press inside the selection keeps its default: it may start a drag.
 		if (this.mouseSelection?.dragging === null) return
+		// iOS starts a platform drag with a synthetic mousedown at the held
+		// point (WebKit's `tryToBeginDragAtPoint`), and gives up the lift
+		// when it's cancelled.
+		if (ios && this.touchSelection.lifting) return
 		// A press on an input element laid out over the text (iOS) would
 		// move its caret there natively.
 		if ((e.target != this.input.element || this.input.mirrors) && !this.blocks.contains(e.target)) e.preventDefault()
@@ -1708,7 +1718,7 @@ export class CanvasView implements ScrollHost, InputHost {
 			if (this.mouseSelection == sel) this.mouseSelection = null
 			// A press after a drag starts a new click count.
 			if (sel.moved || this.dragDrop.dragged) c.time = 0
-			if (!this.dragDrop.dragged) this.scrollDOM.draggable = false
+			if (!this.dragDrop.dragged) this.dragDrop.release()
 		})
 		// The press must not be cancelled for a native drag to start.
 		if (sel.dragging === null) this.dragDrop.prepare()
@@ -1783,6 +1793,8 @@ export class CanvasView implements ScrollHost, InputHost {
 	get editable() { return this.state.facet(EditorView.editable) }
 
 	focus() { if (this.editable) this.input.focus() }
+	/// @internal
+	releaseFocus() { if (this.hasFocus) this.input.blur() }
 
 	/// A read-only or non-editable editor keeps selection, cursor and
 	/// copy, but never opens the on-screen keyboard.

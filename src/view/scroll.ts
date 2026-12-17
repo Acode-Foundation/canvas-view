@@ -1,4 +1,5 @@
 import {computeFling, splinePosition, splineVelocity, VelocityTracker} from "./spline"
+import {ios} from "./touchselect"
 
 export interface ScrollHost {
 	readonly surface: HTMLElement
@@ -20,6 +21,14 @@ export interface ScrollHost {
 	/// A touch held still for the long-press delay. Returning true
 	/// claims the rest of the gesture.
 	onLongPress(x: number, y: number): boolean
+	/// iOS: a touch held still for `HOLD_DELAY`, before the long press.
+	onPressHold?(x: number, y: number): void
+	/// iOS: whether a touch starting here may lift the selection, which
+	/// gives it `LIFT_SLOP` before it scrolls.
+	liftable?(x: number, y: number): boolean
+	/// Any touch ended (`cancelled`: taken away, e.g. by a platform drag),
+	/// before the rest of its handling.
+	onPressEnd?(cancelled: boolean): void
 	gestureMove(x: number, y: number): void
 	/// `cancelled`: the gesture was taken away (pointercancel).
 	gestureEnd(x: number, y: number, cancelled?: boolean): void
@@ -65,6 +74,14 @@ const MIN_FLING = 50
 const MAX_FLING = 8000
 /// Android's default long-press timeout.
 export const LONG_PRESS_DELAY = 400
+/// iOS lifts a platform drag between 300 and 400ms into a press, and
+/// only if no text field has focus by then (`onPressHold`).
+const HOLD_DELAY = 250
+/// Touch slop for a press that may lift the selection on iOS. A finger
+/// held on a phone drifts past 8px (seen in a device log, never in the
+/// Simulator's touches), which turned the press into a scroll before
+/// `HOLD_DELAY` and kept the lift from ever starting.
+const LIFT_SLOP = 24
 /// Repeated flicks add up, like Android's scroller flywheel and Chrome's
 /// own touch scrolling (FlingBooster). A touch stops a fling at once
 /// (Android's ScrollView and RecyclerView abort it on ACTION_DOWN), but
@@ -94,6 +111,7 @@ export class ScrollController {
 	private lastX = 0
 	private lastY = 0
 	private dragging = false
+	private slop = TOUCH_SLOP
 	private lockX = false
 	private lockY = false
 	private stoppedFling = false
@@ -114,6 +132,7 @@ export class ScrollController {
 	/// The host claimed the current gesture.
 	private claimed = false
 	private longPressTimer: ReturnType<typeof setTimeout> | null = null
+	private holdTimer: ReturnType<typeof setTimeout> | null = null
 	private wheelTimer: ReturnType<typeof setTimeout> | null = null
 	private scrolling = false
 
@@ -178,7 +197,8 @@ export class ScrollController {
 
 	private clearLongPress() {
 		if (this.longPressTimer != null) clearTimeout(this.longPressTimer)
-		this.longPressTimer = null
+		if (this.holdTimer != null) clearTimeout(this.holdTimer)
+		this.longPressTimer = this.holdTimer = null
 	}
 
 	private onDown = (e: PointerEvent) => {
@@ -186,7 +206,10 @@ export class ScrollController {
 		this.pointerId = e.pointerId
 		this.startX = this.lastX = e.clientX
 		this.startY = this.lastY = e.clientY
-		if (!this.host.foreignTarget?.(e.target)) this.host.surface.setPointerCapture(e.pointerId)
+		// WebKit never lifts a platform drag (text to other apps) from a
+		// pointer captured explicitly; a touch is captured implicitly by
+		// its target anyway, and its events bubble here.
+		if (!ios && !this.host.foreignTarget?.(e.target)) this.host.surface.setPointerCapture(e.pointerId)
 		let wasFlinging = this.flinging
 		let stopped = {y: this.flingY, x: this.flingX, start: this.flingStart}
 		this.claimed = this.host.claimTouch(e.clientX, e.clientY, e)
@@ -199,6 +222,11 @@ export class ScrollController {
 		}
 		if (this.claimed) return
 		this.clearLongPress()
+		this.slop = !wasFlinging && ios && this.host.liftable?.(e.clientX, e.clientY) ? LIFT_SLOP : TOUCH_SLOP
+		if (!wasFlinging && ios && this.host.onPressHold) this.holdTimer = setTimeout(() => {
+			this.holdTimer = null
+			if (this.pointerId >= 0 && !this.dragging) this.host.onPressHold!(this.lastX, this.lastY)
+		}, HOLD_DELAY)
 		if (!wasFlinging) this.longPressTimer = setTimeout(() => {
 			this.longPressTimer = null
 			if (this.pointerId >= 0 && !this.dragging && this.host.onLongPress(this.lastX, this.lastY)) this.claimed = true
@@ -244,7 +272,7 @@ export class ScrollController {
 		this.track(x, y, time)
 		if (!this.dragging) {
 			let dx = x - this.startX, dy = y - this.startY
-			if (Math.hypot(dx, dy) < TOUCH_SLOP) return
+			if (Math.hypot(dx, dy) < this.slop) return
 			this.dragging = true
 			this.clearLongPress()
 			this.startScroll()
@@ -274,6 +302,7 @@ export class ScrollController {
 		if (e.pointerId != this.pointerId) return
 		this.pointerId = -1
 		this.clearLongPress()
+		this.host.onPressEnd?.(false)
 		if (this.claimed) {
 			this.claimed = false
 			this.host.gestureEnd(e.clientX, e.clientY)
@@ -316,6 +345,7 @@ export class ScrollController {
 		if (e.pointerId != this.pointerId) return
 		this.pointerId = -1
 		this.clearLongPress()
+		this.host.onPressEnd?.(true)
 		if (this.claimed) {
 			this.claimed = false
 			this.host.gestureEnd(this.lastX, this.lastY, true)

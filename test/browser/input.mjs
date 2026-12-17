@@ -440,6 +440,21 @@ if (input == "textarea") {
 	await ios.evaluate(() => view.input.element.blur())
 	await iframes()
 	check("ios: blurred, the textarea leaves the text", await ios.evaluate(() => view.input.element.style.pointerEvents) == "none")
+	// Text dragged from another app onto the (unfocused) canvas.
+	let dropped = await ios.evaluate(() => {
+		let dt = new DataTransfer()
+		dt.setData("text/plain", "fromNotes")
+		let l = view.state.doc.line(28), c = view.coordsAtPos(l.from), x = c.left + 1, y = (c.top + c.bottom) / 2
+		let target = document.elementFromPoint(x, y), prevented = {}
+		for (let type of ["dragenter", "dragover", "drop"]) {
+			let e = new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y})
+			target.dispatchEvent(e)
+			prevented[type] = e.defaultPrevented
+		}
+		return {target: target.tagName, prevented, line: view.state.doc.line(28).text}
+	})
+	check("ios: text from another app is accepted on dragenter and dropped in", dropped.target == "CANVAS" &&
+		dropped.prevented.dragenter && dropped.prevented.dragover && dropped.prevented.drop && dropped.line.startsWith("fromNotes"), JSON.stringify(dropped))
 	await ios.close()
 }
 

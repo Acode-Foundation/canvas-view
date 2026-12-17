@@ -284,6 +284,8 @@ doesn't decode, or lacks the language or has it configured differently
   leaves the element: the cursor steps a line that way, scrolling.
   A trackpad selection gets the touch selection's grabbers (no cursor),
   as iOS draws it.
+- **Drag and drop with other iOS apps:** `dragenter` is accepted too
+  (WebKit decides from it), so text dragged in from another app drops.
 - `touch-action: none`: the view handles every pointer event and never
   uses native overflow scrolling, so **blank frames are impossible by
   construction**. Drags follow the finger 1:1; flings use Android's

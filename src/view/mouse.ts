@@ -214,6 +214,7 @@ export class TextDragDrop {
 	constructor(private host: MouseHost) {
 		let el = host.surface
 		el.addEventListener("dragstart", this.onDragStart)
+		el.addEventListener("dragenter", this.onDragEnter)
 		el.addEventListener("dragover", this.onDragOver)
 		el.addEventListener("dragleave", this.onDragLeave)
 		el.addEventListener("drop", this.onDrop)
@@ -264,10 +265,22 @@ export class TextDragDrop {
 		setTimeout(() => el.remove(), 0)
 	}
 
+	private accepts(dt: DataTransfer | null): dt is DataTransfer {
+		return !!dt && !this.host.state.readOnly && (dt.types.includes("text/plain") || dt.types.includes("Files"))
+	}
+
+	/// WebKit decides whether a new target takes the drop from its
+	/// `dragenter`: without this, text dragged from another iOS app
+	/// (Notes, a chat) over the canvas was refused.
+	private onDragEnter = (e: DragEvent) => {
+		if (this.host.runEventHandlers("dragenter", e)) return
+		if (this.accepts(e.dataTransfer)) e.preventDefault()
+	}
+
 	private onDragOver = (e: DragEvent) => {
 		let host = this.host, dt = e.dataTransfer
 		if (host.runEventHandlers("dragover", e)) return
-		if (!dt || host.state.readOnly || !(dt.types.includes("text/plain") || dt.types.includes("Files"))) return
+		if (!this.accepts(dt)) return
 		e.preventDefault()
 		dt.dropEffect = this.dragged && dragMovesSelection(host.state, e) ? "move" : "copy"
 		host.setDropPos(host.posAtClient(e.clientX, e.clientY))
@@ -351,6 +364,7 @@ export class TextDragDrop {
 	destroy() {
 		let el = this.host.surface
 		el.removeEventListener("dragstart", this.onDragStart)
+		el.removeEventListener("dragenter", this.onDragEnter)
 		el.removeEventListener("dragover", this.onDragOver)
 		el.removeEventListener("dragleave", this.onDragLeave)
 		el.removeEventListener("drop", this.onDrop)

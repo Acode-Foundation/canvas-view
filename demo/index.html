@@ -5,12 +5,14 @@
 <!-- resizes-content: the on-screen keyboard shrinks the layout (and the
      editor) instead of overlaying it. The editor also copes with overlays. -->
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
-<title>canvas-view demo</title>
+<title>canvas-view playground</title>
+<meta name="description" content="Try canvas-view, a GPU-rendered (WebGL2/WebGPU) code editor view for CodeMirror 6, in the browser.">
 <style>
 	html, body { margin: 0; height: 100%; background: #21252b; color: #abb2bf; font: 13px system-ui, sans-serif; overflow: hidden; }
 	body { display: flex; flex-direction: column; }
 	#bar { display: flex; gap: 8px; align-items: center; padding: 6px 8px; flex-wrap: wrap; }
 	#bar select, #bar button { font: inherit; }
+	#bar a { color: inherit; }
 	#stats { margin-left: auto; font: 12px ui-monospace, monospace; white-space: pre; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 	#editor { flex: 1; min-height: 0; }
 	#editor > .cv-editor, #editor > .cm-editor { height: 100%; }
@@ -42,6 +44,7 @@
 <div id="bar">
 	<button id="settings-toggle">⚙ Settings</button>
 	<button id="fling">Fling</button>
+	<a href="https://github.com/Acode-Foundation/canvas-view" target="_blank" rel="noopener">GitHub</a>
 	<span id="stats"></span>
 </div>
 <div id="editor"></div>

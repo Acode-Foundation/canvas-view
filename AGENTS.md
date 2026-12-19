@@ -50,6 +50,9 @@ a 412×860 phone at DPR 2.625 with touch and throttle the CPU through CDP.
 `--device` variants drive a USB-connected phone's WebView over DevTools
 (see the comment at the top of each script).
 
+Pushes to `main` that touch the demo or the library deploy the demo to
+https://acode-foundation.github.io/canvas-view/ (`.github/workflows/playground.yml`).
+
 Demo URL params: `?kind=js|html|unicode|rtl|longline|deep&lines=N&backend=webgl2|webgpu&input=auto|editcontext|textarea&bare=1&wrap=1&ext=full|basic&sticky=0|1|3|5&font=system|fira&ligatures=auto|1|0`.
 The ⚙ panel (`demo/settings.ts`) edits every option. In the page,
 `window.view` is the `CanvasView` (`view.debug`, `view.stats`,

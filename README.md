@@ -11,6 +11,13 @@ CodeMirror code works unchanged. It was built for
 [Acode](https://github.com/Acode-Foundation/Acode), the Android code
 editor, and is usable as a standalone library.
 
+**[Try it in the playground](https://acode-foundation.github.io/canvas-view/)**, on a desktop or a phone: a
+120,000-line file with every option in the ⚙ panel. Settings are kept in
+the URL, so a configuration can be shared as a link. The same file in
+[CodeMirror 6](https://acode-foundation.github.io/canvas-view/cm.html),
+[Ace](https://acode-foundation.github.io/canvas-view/ace.html) and
+[Monaco](https://acode-foundation.github.io/canvas-view/monaco.html), to compare.
+
 > **Experimental.**
 
 ## Why

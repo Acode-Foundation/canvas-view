@@ -496,6 +496,37 @@ if (input == "textarea") {
 	check("ios: the drag's mousedown isn't cancelled while lifting", plainDown && !liftDown, JSON.stringify({plainDown, liftDown}))
 	check("ios: lifted without a drag, focus and the selection come back", after.focus && !after.lifting &&
 		after.from == word.from && after.to == word.from + word.word.length, JSON.stringify({after, word}))
+	// WebKit's touch ids start anywhere in the int32 range: in Safari they
+	// can be negative, and a press with one never lifted or selected.
+	let negative = await ios.evaluate(async word => {
+		let wait = ms => new Promise(r => setTimeout(r, ms))
+		let fire = (type, x, y, pointerId) => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type,
+			{bubbles: true, cancelable: true, pointerType: "touch", pointerId, clientX: x, clientY: y}))
+		let res = {}
+		view.focus()
+		fire("pointerdown", word.x, word.y, -1399470894)
+		await wait(330)
+		res.held = !view.hasFocus
+		// A second finger doesn't take the gesture over.
+		fire("pointerdown", word.x, word.y + 60, -1399470893)
+		await wait(270)
+		res.lifting = view.touchSelection.lifting
+		fire("pointerup", word.x, word.y, -1399470894)
+		res.focus = view.hasFocus
+		let m = view.state.selection.main
+		res.kept = m.from == word.from && m.to == word.from + word.word.length
+		// Off a selection, the long press selects the word (-1 is an id too).
+		view.dispatch({selection: {anchor: 0}})
+		fire("pointerdown", word.x, word.y, -1)
+		await wait(500)
+		m = view.state.selection.main
+		res.selected = view.state.sliceDoc(m.from, m.to)
+		fire("pointerup", word.x, word.y, -1)
+		view.dispatch({selection: {anchor: word.from, head: word.from + word.word.length}})
+		return res
+	}, word)
+	check("ios: a press with a negative pointer id lifts the selection", negative.held && negative.lifting && negative.focus && negative.kept, JSON.stringify(negative))
+	check("ios: a long press with a negative pointer id selects the word", negative.selected == word.word, JSON.stringify({negative, word}))
 	// A finger held on a phone drifts: past the usual 8px slop, a press on
 	// the selection still lifts instead of scrolling; elsewhere it scrolls.
 	let drift = async (x, y) => {

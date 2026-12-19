@@ -105,7 +105,9 @@ const MAX_BOOST = 3
 /// so the content is always drawn for the exact position shown and a
 /// fling can't outrun rendering.
 export class ScrollController {
-	private pointerId = -1
+	/// The finger down, or null. No number can stand for "none": WebKit's
+	/// touch ids start anywhere in the int32 range, negative ones included.
+	private pointerId: number | null = null
 	private startX = 0
 	private startY = 0
 	private lastX = 0
@@ -202,7 +204,7 @@ export class ScrollController {
 	}
 
 	private onDown = (e: PointerEvent) => {
-		if (e.pointerType == "mouse" || this.pointerId >= 0) return
+		if (e.pointerType == "mouse" || this.pointerId != null) return
 		this.pointerId = e.pointerId
 		this.startX = this.lastX = e.clientX
 		this.startY = this.lastY = e.clientY
@@ -225,11 +227,11 @@ export class ScrollController {
 		this.slop = !wasFlinging && ios && this.host.liftable?.(e.clientX, e.clientY) ? LIFT_SLOP : TOUCH_SLOP
 		if (!wasFlinging && ios && this.host.onPressHold) this.holdTimer = setTimeout(() => {
 			this.holdTimer = null
-			if (this.pointerId >= 0 && !this.dragging) this.host.onPressHold!(this.lastX, this.lastY)
+			if (this.pointerId != null && !this.dragging) this.host.onPressHold!(this.lastX, this.lastY)
 		}, HOLD_DELAY)
 		if (!wasFlinging) this.longPressTimer = setTimeout(() => {
 			this.longPressTimer = null
-			if (this.pointerId >= 0 && !this.dragging && this.host.onLongPress(this.lastX, this.lastY)) this.claimed = true
+			if (this.pointerId != null && !this.dragging && this.host.onLongPress(this.lastX, this.lastY)) this.claimed = true
 		}, LONG_PRESS_DELAY)
 		this.dragging = false
 		this.lockX = this.lockY = false
@@ -300,7 +302,7 @@ export class ScrollController {
 
 	private onUp = (e: PointerEvent) => {
 		if (e.pointerId != this.pointerId) return
-		this.pointerId = -1
+		this.pointerId = null
 		this.clearLongPress()
 		this.host.onPressEnd?.(false)
 		if (this.claimed) {
@@ -343,7 +345,7 @@ export class ScrollController {
 
 	private onCancel = (e: PointerEvent) => {
 		if (e.pointerId != this.pointerId) return
-		this.pointerId = -1
+		this.pointerId = null
 		this.clearLongPress()
 		this.host.onPressEnd?.(true)
 		if (this.claimed) {

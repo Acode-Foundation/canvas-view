@@ -777,7 +777,7 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 }
 
 // The iOS style (UIKit's): bars with knobs, no handle under a caret,
-// which is dragged itself, and a capsule loupe.
+// which is dragged itself, and a glass loupe. Sizes are iOS 26's.
 {
 	await page.goto(`${server.url}/index.html?kind=js&lines=2000&backend=${backend}&bare=1&handleStyle=ios`)
 	await page.waitForFunction("window.ready === true")
@@ -791,7 +791,9 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	check("ios: double tap selects the word", s.text == "cached" && s.mode == "selection", JSON.stringify(s))
 	let st = await handleRect("start"), en = await handleRect("end"), lh = await page.evaluate(() => view.lineHeight)
 	check("ios: grabbers are caret-tall bars with a knob above the start and below the end",
-		st.h > lh && en.h > lh && st.w < lh && st.top < en.top, JSON.stringify({st, en, lh}))
+		st.h > lh && en.h > lh && st.top < en.top, JSON.stringify({st, en, lh}))
+	check("ios: the knobs are UIKit's size, 3px into the row", [st, en].every(r => Math.abs(r.w - 50 / 3) < 0.1 && Math.abs(r.h - lh - 50 / 3 + 3) < 0.1),
+		JSON.stringify({st, en, lh}))
 	check("ios: grabbers are drawn", await handlePixels("start") > 0.1 && await handlePixels("end") > 0.1)
 	// Grabbers reach outward: a press on the word's text, next to either
 	// end, isn't a grab (it lifts the text), on the bars it is.
@@ -799,11 +801,14 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	let hits = await page.evaluate((near, st, en) => {
 		let ts = view.touchSelection, hit = (x, y) => ts["hitHandle"](x, y)
 		return {text: near.map(q => hit(q.x, q.y)), start: hit(st.x, st.y), end: hit(en.x, en.y),
-			outside: [hit(st.x - 12, st.y), hit(en.x + 12, en.y)]}
+			outside: [hit(st.x - 12, st.y), hit(en.x + 12, en.y)],
+			knobs: [hit(st.x + 7, st.top + 4), hit(en.x - 7, en.top + en.h - 4)]}
 	}, near, st, en)
 	check("ios: the selected text isn't grabber, the bars and past them are", hits.text.every(h => h == null) &&
 		hits.start == "start" && hits.end == "end" && hits.outside[0] == "start" && hits.outside[1] == "end", JSON.stringify(hits))
-	// Dragging the end bar extends the selection, with a capsule loupe.
+	check("ios: a knob is grabbed anywhere on it", hits.knobs[0] == "start" && hits.knobs[1] == "end", JSON.stringify(hits))
+	// Dragging the end bar extends the selection, with the loupe centered
+	// 75px above the middle of the dragged row, wherever the finger is in it.
 	let target = await at(await posOf(12, "cache.get", true))
 	await touch("touchStart", en.x, en.y)
 	await sleep(16)
@@ -813,11 +818,15 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	await frames()
 	let loupe = await page.evaluate(() => {
 		let m = document.querySelector(".cm-canvasMagnifier")
-		return m && m.style.display != "none" ? {radius: m.style.borderRadius, w: m.offsetWidth, h: m.offsetHeight} : null
+		return m && m.style.display != "none" ? {radius: m.style.borderRadius, w: m.offsetWidth, h: m.offsetHeight,
+			middle: new DOMMatrix(m.style.transform).f + m.offsetHeight / 2 + view.scrollDOM.getBoundingClientRect().top} : null
 	})
+	let row = await page.evaluate(() => { let c = view.coordsAtPos(view.state.selection.main.head, -1); return (c.top + c.bottom) / 2 })
 	await touch("touchEnd")
 	await frames()
-	check("ios: capsule loupe while dragging", loupe && loupe.radius == "999px" && loupe.h == 44 && loupe.w == 120, JSON.stringify(loupe))
+	check("ios: glass loupe while dragging", loupe && loupe.radius == "999px" && loupe.h == 85 && loupe.w == 115 &&
+		Math.abs(row - loupe.middle - 75) < 1, JSON.stringify({loupe, row}))
+	await page.waitForFunction(() => document.querySelector(".cm-canvasMagnifier").style.display == "none", {timeout: 2000})
 	s = await sel()
 	check("ios: dragging the end grabber extends the selection", s.text.startsWith("cached = cache"), JSON.stringify(s))
 	// A tap places a caret with no handle drawn, and it stays draggable.
@@ -833,6 +842,33 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	s = await sel()
 	let want = await posOf(15, "result")
 	check("ios: dragging the caret moves it", Math.abs(s.head - want) <= 1, `${s.head} vs ${want}`)
+	// The glass is shaded by a shadow cast into it: the frame casting it
+	// must not show (a stray edge drew a black wedge on light themes).
+	await page.goto(`${server.url}/index.html?kind=js&lines=2000&backend=${backend}&bare=1&handleStyle=ios&theme=light`)
+	await page.waitForFunction("window.ready === true")
+	await sleep(300)
+	pt = await at(await posOf(12, "cached") + 2)
+	await tap(pt.x, pt.y)
+	await tap(pt.x, pt.y)
+	await frames()
+	en = await handleRect("end")
+	await touch("touchStart", en.x, en.y)
+	await sleep(16)
+	await touch("touchMove", en.x + 20, en.y)
+	await frames()
+	let glass = await page.evaluate(() => {
+		let m = document.querySelector(".cm-canvasMagnifier"), d = m.getContext("2d").getImageData(0, 0, m.width, m.height).data
+		let black = 0, light = 0
+		for (let i = 0; i < d.length; i += 4) {
+			let sum = d[i] + d[i + 1] + d[i + 2], y = (i / 4 / m.width | 0) / m.height, x = i / 4 % m.width / m.width
+			if (x < 0.15 || x > 0.85 || y < 0.1 || y > 0.9) continue
+			if (sum < 60) black++
+			else if (sum > 600) light++
+		}
+		return {black: black / (d.length / 4), light: light / (d.length / 4)}
+	})
+	await touch("touchEnd")
+	check("ios: the loupe's glass keeps a light theme light", glass.black < 0.005 && glass.light > 0.3, JSON.stringify(glass))
 }
 
 await browser.close()

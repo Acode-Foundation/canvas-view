@@ -391,7 +391,9 @@ let view = new CanvasView({
 			let anchor = e.handleRect ?? e.selectionRect
 			let w = menu.offsetWidth, h = menu.offsetHeight
 			let left = Math.max(4, Math.min(innerWidth - w - 4, anchor.left + anchor.width / 2 - w / 2))
-			let top = e.selectionRect.top - h - 8
+			// iOS's start grabber has its knob above the row.
+			let above = e.trigger == "selection" ? Math.min(e.selectionRect.top, view.touchSelection.handleRect("start").top) : e.selectionRect.top
+			let top = above - h - 8
 			if (top < 4) top = anchor.bottom + 8
 			menu.style.left = left + "px"
 			menu.style.top = top + "px"

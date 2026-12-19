@@ -407,7 +407,8 @@ if (input == "textarea") {
 		return {mode: view.touchSelection.mode, handles: view.handleGlyphs.count, cursors: view.cursorRects.count}
 	})
 	let d1 = await drawn()
-	check("ios: a trackpad selection gets grabbers at both ends and no cursor", d1.mode == "selection" && d1.handles == 2 && d1.cursors == 0, JSON.stringify(d1))
+	// Two shapes each: the grabber and its shadow.
+	check("ios: a trackpad selection gets grabbers at both ends and no cursor", d1.mode == "selection" && d1.handles == 4 && d1.cursors == 0, JSON.stringify(d1))
 	await sel(p32 + 3, p32 + 3, "none")
 	let d2 = await drawn()
 	check("ios: a trackpad caret gets no grabbers", d2.mode == "none" && d2.handles == 0 && d2.cursors > 0, JSON.stringify(d2))

@@ -30,7 +30,7 @@ import {type LineRuns, SyntaxDriver} from "./syntax"
 import {CanvasTheme, type CanvasThemeSpec} from "./theme"
 import {ClassStyleReader, sameHighlighters, stateHighlighters} from "./highlight"
 import type {Highlighter} from "@lezer/highlight"
-import {TouchSelection, type TouchSelectionConfig, ios, mac} from "./touchselect"
+import {TouchSelection, type TouchSelectionConfig, ios, iosGrabber, mac} from "./touchselect"
 import {Magnifier} from "./magnifier"
 import {NativeContextMenu} from "./contextmenu"
 import {type BracketPair, bracketPairs} from "./pairguides"
@@ -308,6 +308,11 @@ const defaultFont: FontSpec = {
 }
 
 const NO_PAIRS: readonly BracketPair[] = []
+
+/// The falloff of the shadow under iOS's grabber knobs (radius,
+/// coverage), and its color at full coverage.
+const IOS_KNOB_SHADOW = [[0, 1], [0.28, 0.94], [0.36, 0.75], [0.45, 0.63], [0.55, 0.43], [0.67, 0.24], [0.78, 0.12], [0.92, 0.04], [1, 0]]
+const IOS_SHADOW_COLOR = (Math.round(0.1 * 255) << 24) >>> 0
 
 /// A code editor view that draws with the GPU. It keeps CodeMirror's
 /// `EditorState` as its model, so state-level extensions (history,
@@ -1376,7 +1381,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		}
 		let config = this.config.touchSelection?.magnifier
 		this.magnifier ??= new Magnifier(this.scrollDOM, typeof config == "object" ? config : {}, this.touchSelection.style)
-		this.magnifier.show(this.canvas, at.x, at.y, {width: this.width, height: this.height, lineHeight: this.lineHeight, fontSize: this.font.size},
+		this.magnifier.show(this.canvas, at.x, at.y, {width: this.width, height: this.height, lineHeight: this.lineHeight, fontSize: this.font.size, dark: this.theme.dark},
 			this.theme.opaque ? null : cssColor(this.solidBackground))
 	}
 
@@ -3543,22 +3548,38 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (!s) return
 		let color = this.theme.selectionHandle
 		if (ts.style == "ios") {
-			// UIKit's grabbers: a caret-wide bar as tall as the row, with a
-			// round knob above the start and below the end. A caret gets
-			// none: it is dragged itself.
-			let k = Math.max(2, Math.round(s / 2)), bar = Math.max(1, Math.round(2 * dpr))
-			let lh = Math.ceil(this.lineHeight * dpr), w = k, h = lh + k, bx = Math.floor((w - bar) / 2)
+			// UIKit's grabbers: a caret-wide bar as tall as the row, its free
+			// end rounded, with a round knob above the start and below the
+			// end, and a soft shadow under the knob. A caret gets none: it is
+			// dragged itself.
+			let {knob, inset} = iosGrabber(s), bar = Math.max(1, Math.round(2 * dpr))
+			// The same parity keeps the bar centered on whole pixels.
+			let k = Math.max(bar, Math.round(knob))
+			if ((k - bar) & 1) k++
+			let out = k - Math.round(inset), lh = Math.ceil(this.lineHeight * dpr), h = lh + out, bx = (k - bar) / 2
+			let sr = Math.ceil(k * 1.44), drop = k * 0.12
 			for (let {kind, pos, side} of ts.handles()) {
 				if (kind == "cursor") continue
 				let c = this.posCoords(pos, side), x = c.x * this.cellWidth, top = rowY(c.row)
-				let start = kind == "start"
-				let g = this.atlas.shape(`handle-ios-${kind}-${k}-${lh}-${bar}`, w, h, cx => {
-					cx.fillRect(bx, start ? k / 2 : 0, bar, lh + k / 2)
+				let start = kind == "start", cy = start ? k / 2 : h - k / 2
+				// Its falloff, sampled from iOS 26.
+				let shadow = this.atlas.shape(`handle-ios-shadow-${k}`, sr * 2, sr * 2, cx => {
+					let grad = cx.createRadialGradient(sr, sr, 0, sr, sr, sr), [r, g, b] = this.theme.dark ? [255, 255, 255] : [0, 0, 0]
+					for (let [at, a] of IOS_KNOB_SHADOW) grad.addColorStop(at, `rgba(${r},${g},${b},${a})`)
+					cx.fillStyle = grad
+					cx.fillRect(0, 0, sr * 2, sr * 2)
+				})
+				let g = this.atlas.shape(`handle-ios-${kind}-${k}-${lh}-${bar}`, k, h, cx => {
 					cx.beginPath()
-					cx.arc(w / 2, start ? k / 2 : lh + k / 2, k / 2, 0, 2 * Math.PI)
+					roundRectPath(cx, bx, start ? k / 2 : 0, bar, h - k / 2, start ? [0, 0, bar / 2, bar / 2] : [bar / 2, bar / 2, 0, 0])
+					cx.fill()
+					cx.beginPath()
+					cx.arc(k / 2, cy, k / 2, 0, 2 * Math.PI)
 					cx.fill()
 				})
-				pushGlyph(buf, x - (bx + bar / 2) / dpr, start ? top - k / dpr : top, g, color)
+				let gy = start ? top - out / dpr : top
+				pushGlyph(buf, x - sr / dpr, gy + (cy + drop - sr) / dpr, shadow, IOS_SHADOW_COLOR)
+				pushGlyph(buf, x - k / 2 / dpr, gy, g, color)
 			}
 			return
 		}

@@ -29,12 +29,12 @@ export interface TouchSelectionConfig {
 	/// under a tapped caret too) and a rounded rectangle loupe. "ios":
 	/// caret-tall bars with a round knob above the start and below the
 	/// end, no handle under the caret (the caret itself is dragged, as
-	/// in UIKit) and a capsule loupe. Defaults to "ios" on iPhone and
+	/// in UIKit) and a glass loupe. Defaults to "ios" on iPhone and
 	/// iPad, "android" elsewhere.
 	style?: "android" | "ios"
 	/// Selection handle size in CSS px (the teardrop's square side;
-	/// with the "ios" style, twice the knob's diameter); 0 disables
-	/// handles. Default 20.
+	/// with the "ios" style it scales the grabbers, UIKit's size at the
+	/// default); 0 disables handles. Default 20.
 	handleSize?: number
 	/// How long the cursor handle stays after a tap, in ms. Default
 	/// 3000. Not with the "ios" style: the caret stays draggable.
@@ -85,8 +85,12 @@ const TAP_INTERVAL = 400
 /// Handle hit areas extend this much (relative to the size) beyond the
 /// drawn shape, so they are easy to grab.
 const HIT_SLOP = 0.6
-/// How far an iOS grabber's touch area reaches into the selected text (px).
-const IOS_INNER_SLOP = 3
+/// How far an iOS grabber's touch area reaches from its bar into the
+/// selected text on its own row (px).
+const IOS_INNER_REACH = 8
+/// UIKit's grabbers at `handleSize` 20, measured on iOS 26: a 16.7pt
+/// knob whose edge reaches 3pt into the row, whatever the row's height.
+export function iosGrabber(size: number) { return {knob: size * 5 / 6, inset: size * 0.15} }
 const AUTOSCROLL_ZONE = 1.2
 
 /// Touch selection mechanics in the style of Acode's Ace touch handler
@@ -223,9 +227,9 @@ export class TouchSelection {
 		let {x, y} = this.host.handleAnchor(pos, kind == "start" ? 1 : kind == "end" ? -1 : sel.assoc)
 		if (this.style == "ios") {
 			// The caret itself, or a bar with its knob (see `buildHandles`).
-			let lh = this.host.lineHeight, k = s / 2
+			let lh = this.host.lineHeight, {knob, inset} = iosGrabber(s), out = knob - inset
 			if (kind == "cursor") return new DOMRect(x - 1, y - lh, 2, lh)
-			return new DOMRect(x - k / 2, kind == "start" ? y - lh - k : y - lh, k, lh + k)
+			return new DOMRect(x - knob / 2, kind == "start" ? y - lh - out : y - lh, knob, lh + out)
 		}
 		if (kind == "cursor") {
 			let d = s * Math.SQRT2
@@ -239,8 +243,13 @@ export class TouchSelection {
 			let r = this.handleRect(kind), pad = this.handleSize * HIT_SLOP
 			// iOS grabbers reach outward, away from the selected text: a
 			// press on the text itself is a lift (a drag to other apps), and
-			// a short word's text was all grabber.
-			let inner = this.style == "ios" && kind != "cursor" ? IOS_INNER_SLOP : pad
+			// a short word's text was all grabber. The knob, past the row, is
+			// grabbed whole.
+			let inner = pad
+			if (this.style == "ios" && kind != "cursor") {
+				let lh = this.host.lineHeight, onRow = kind == "start" ? y > r.bottom - lh : y < r.top + lh
+				inner = onRow ? IOS_INNER_REACH - r.width / 2 : 0
+			}
 			let left = kind == "end" ? inner : pad, right = kind == "start" ? inner : pad
 			if (x >= r.left - left && x <= r.right + right && y >= r.top - pad / 2 && y <= r.bottom + pad) return kind
 		}
@@ -429,12 +438,12 @@ export class TouchSelection {
 		let {pos, side} = this.host.posAndSideAtClient(d.x + d.dx, d.y + d.dy)
 		if (d.kind == "text") {
 			this.host.setDropPos(pos)
-			this.magnify()
+			this.magnify(pos, side)
 			return
 		}
 		if (d.kind == "cursor") {
 			this.select(pos, pos, side)
-			this.magnify()
+			this.magnify(pos, side)
 			return
 		}
 		let doc = this.host.state.doc, fixed = d.fixed
@@ -445,7 +454,7 @@ export class TouchSelection {
 			else this.select(d.fixed, Math.max(pos, d.fixedTo))
 			if (this.host.state.selection.main.empty) this.setMode("cursor")
 			else this.setMode("selection")
-			this.magnify()
+			this.magnify(pos, side)
 			return
 		}
 		// Selections from a handle drag never collapse to a caret.
@@ -456,13 +465,14 @@ export class TouchSelection {
 				: (pos > line.from ? line.from + findClusterBreak(line.text, pos - line.from, false) : Math.max(0, pos - 1))
 		}
 		this.select(fixed, pos)
-		this.magnify()
+		this.magnify(pos, side)
 	}
 
 	/// The magnifier follows the finger both ways, like sora-editor's:
 	/// on a handle, centered on the top of the row it drags; on the text
-	/// (a long-press drag), a row above the finger.
-	private magnify() {
+	/// (a long-press drag), a row above the finger. UIKit's follows the
+	/// finger sideways only, centered on the row of the dragged position.
+	private magnify(pos: number, side: number) {
 		if (this.config.magnifier === false || !this.drag?.moved) return
 		let d = this.drag, rect = this.host.surface.getBoundingClientRect(), lh = this.host.lineHeight
 		// Scrolling rows under it would only flicker; a horizontal
@@ -471,7 +481,8 @@ export class TouchSelection {
 			this.endMagnifier()
 			return
 		}
-		let y = d.kind == "extend" || d.kind == "text" ? d.y - lh : d.y + d.dy - lh / 2
+		let y = this.style == "ios" ? this.host.handleAnchor(pos, side).y - lh / 2
+			: d.kind == "extend" || d.kind == "text" ? d.y - lh : d.y + d.dy - lh / 2
 		this.magnifierPoint = {x: d.x + d.dx - rect.left, y: y - rect.top}
 		this.host.requestFrame()
 	}

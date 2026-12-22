@@ -1,5 +1,5 @@
 import {DocInput, Language, language} from "@codemirror/language"
-import {type ChangeSet, type EditorState, MapMode, type Text} from "@codemirror/state"
+import {type ChangeSet, type EditorState, type Line, MapMode, type Text} from "@codemirror/state"
 import {NodeProp, type NodeType, type Parser, type PartialParse, Tree, TreeFragment} from "@lezer/common"
 import {getStyleTags, highlightTree, type Highlighter} from "@lezer/highlight"
 import {type RemoteDoc, syntaxWorkerFacet, type WorkerClient} from "./syntaxworker"
@@ -356,10 +356,13 @@ export class SyntaxDriver {
 	/// so do lines before it near the screen from a tree being parsed
 	/// again (its parse may restructure text before the edit too: closing
 	/// a template string recolors the lines above it). Those lines are
-	/// returned with their old source and side, for `keepReused`.
+	/// returned with their old source and side, for `keepReused`. The
+	/// edited lines keep their old colors, mapped (`carryRuns`).
 	private mapLines(changes: ChangeSet, firstChange: number, lastChange: number, sources: Set<number>, shifted: Set<number>) {
 		let next = new Map<number, CachedLine>(), near: {line: CachedLine, source: number, after: boolean}[] = []
+		let edited: CachedLine[] = []
 		for (let entry of this.lines.values()) {
+			if (entry.from <= lastChange && entry.from + entry.text.length >= firstChange) edited.push(entry)
 			let from = changes.mapPos(entry.from, 1, MapMode.TrackDel)
 			if (from == null) continue
 			let line = this.doc.lineAt(from)
@@ -371,9 +374,41 @@ export class SyntaxDriver {
 			next.set(line.number, mapped)
 			if (isNear) near.push({line: mapped, source: entry.source, after})
 		}
+		this.carryRuns(edited, changes, firstChange, lastChange, next)
 		this.lines = next
 		near.sort((a, b) => a.line.from - b.line.from)
 		return near
+	}
+
+	/// Keep the colors of lines an edit changed until they're parsed
+	/// again: their runs, mapped through it (typed text takes the color
+	/// of the token before it). Without them the edited line was drawn
+	/// plain for as long as the parse took, a visible flicker on every
+	/// key on a slow phone (Acode#3008).
+	private carryRuns(edited: CachedLine[], changes: ChangeSet, firstChange: number, lastChange: number, next: Map<number, CachedLine>) {
+		let delta = changes.newLength - changes.length, line: Line | null = null, runs: number[] = []
+		let flush = () => {
+			if (line && runs.length && !next.has(line.number)) next.set(line.number, {from: line.from, text: line.text, runs, source: -1})
+		}
+		edited.sort((a, b) => a.from - b.from)
+		for (let {from, runs: old} of edited) for (let i = 0; i < old.length; i += 3) {
+			let start = from + old[i], end = from + old[i + 1]
+			if (start > lastChange) {
+				start += delta
+				end += delta
+			} else if (end >= firstChange) {
+				start = changes.mapPos(start, 1)
+				end = changes.mapPos(end, 1)
+			}
+			if (!line || start > line.to) {
+				flush()
+				line = this.doc.lineAt(start)
+				runs = []
+			}
+			end = Math.min(end, line.to)
+			if (end > start) runs.push(start - line.from, end - line.from, old[i + 2])
+		}
+		flush()
 	}
 
 	/// After an edit, lines from `source` (tree `prev`, of length

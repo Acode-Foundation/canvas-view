@@ -7,6 +7,7 @@ import {parseMixed} from "@lezer/common"
 import {classHighlighter} from "@lezer/highlight"
 import {SyntaxDriver} from "../src/view/syntax"
 import {type SyntaxWorkerLike, syntaxWorker} from "../src/view/syntaxworker"
+import {parserFingerprint} from "../src/core/treecodec"
 import {serveSyntax, type SyntaxLanguages} from "../src/worker"
 
 const js = Array.from({length: 1500}, (_, i) =>
@@ -295,3 +296,46 @@ test("languages whose trees can't be copied aren't sent to the worker", async ()
 	await tick()
 	expect(opened).toBe(0)
 })
+
+// Lezer splits a chain of hundreds of calls at places that depend on
+// where the parse started, so a later stage can't reuse an earlier one.
+// Following a scrolling screen in short stages must not parse the text
+// before it over and over (Acode#3008). The worker's slices are run by
+// hand here, so it can't get ahead of the screen on a fast machine.
+test("a scrolling screen doesn't make the worker parse a long call chain over and over", async () => {
+	let line = ".replace(/Acode/g, 'A code')".repeat(24), doc = Array.from({length: 300}, () => line).join("\n")
+	let parser = javascriptLanguage.parser.configure({wrap: parseMixed(() => null)})
+	let steps = 0, full = 1, start = parser.startParse
+	for (let parse = parser.startParse(doc); !parse.advance();) full++
+	parser.startParse = function (...args) {
+		let parse = start.apply(this, args), advance = parse.advance
+		parse.advance = function () { steps++; return advance.call(this) }
+		return parse
+	}
+	let slices: (() => void)[] = [], send!: (event: {data: unknown}) => void, len = 0
+	let Channel = globalThis.MessageChannel
+	globalThis.MessageChannel = class {
+		port1 = {onmessage: () => {}}
+		port2 = {postMessage: () => slices.push(() => this.port1.onmessage())}
+	} as any
+	let now = performance.now, t = 0
+	performance.now = () => (t += 5)
+	try {
+		serveSyntax([{name: "javascript", parser}], {
+			postMessage: m => { if ((m as any).t == "tree") len = (m as any).len },
+			addEventListener: (_type, listener) => { send = listener as any }
+		})
+		send({data: {t: "open", id: 1, lang: "javascript", fp: parserFingerprint(parser), text: doc, version: 0,
+					 visible: 2000, seed: null, seedLen: 0}})
+		await tick()
+		for (let to = 2000; to < doc.length; to += 2500) {
+			send({data: {t: "visible", id: 1, to}})
+			while (len < to) slices.shift()!()
+		}
+	} finally {
+		globalThis.MessageChannel = Channel
+		performance.now = now
+	}
+	expect(steps).toBeGreaterThan(full / 2)
+	expect(steps).toBeLessThan(full * 6)
+}, 30_000)

@@ -64,6 +64,16 @@ class WorkerDoc {
 	encoder = new TreeEncoder()
 	mixed: boolean
 	touched = 0
+	/// Multiplies how far past the screen stages go. Lezer can't reuse
+	/// some trees (it splits a chain of hundreds of calls at places that
+	/// move with every parse), so each stage starts over: following a
+	/// scrolling screen in short ones took 50 times the work of a whole
+	/// parse, and colors fell behind (Acode#3008). It doubles after each
+	/// stage that did far more work than the text it added.
+	private stretch = 1
+	/// Parse steps since the last stage (-Infinity after an edit, whose
+	/// reparse says nothing about how stages reuse each other).
+	private steps = 0
 
 	constructor(readonly id: number, readonly parser: Parser, public doc: Text, public version: number, public visibleTo: number) {
 		this.mixed = !!(parser as {wrappers?: readonly unknown[]}).wrappers?.length
@@ -75,7 +85,7 @@ class WorkerDoc {
 	/// the tree there isn't well ahead of it (the screen may be moving),
 	/// the document's end otherwise.
 	get stage() {
-		let doc = this.doc.length, ahead = this.mixed ? MIXED_STAGE_AHEAD : STAGE_AHEAD
+		let doc = this.doc.length, ahead = (this.mixed ? MIXED_STAGE_AHEAD : STAGE_AHEAD) * this.stretch
 		if (this.treeLen >= Math.min(this.visibleTo + ahead / 2, doc)) return doc
 		return Math.min(doc, this.visibleTo + ahead)
 	}
@@ -94,6 +104,7 @@ class WorkerDoc {
 		if (!this.pending && stage < this.doc.length && (parse.stoppedAt == null || parse.stoppedAt > stage)) parse.stopAt(stage)
 		for (let steps = 1;; steps++) {
 			let done = parse.advance()
+			this.steps++
 			if (done && this.pending) {
 				let pending = this.pending
 				let len = Math.min(parse.stoppedAt ?? pending.length, pending.length)
@@ -107,6 +118,9 @@ class WorkerDoc {
 			if (done) {
 				let len = Math.min(parse.stoppedAt ?? this.doc.length, this.doc.length)
 				this.parse = null
+				// Parsing new text takes at most about half a step per char.
+				if (this.treeLen && this.steps > 2 * (len - this.treeLen)) this.stretch = Math.min(64, this.stretch * 2)
+				this.steps = 0
 				this.tree = done
 				this.treeDoc = this.doc
 				this.treeLen = len
@@ -130,6 +144,7 @@ class WorkerDoc {
 		this.fragments = TreeFragment.applyChanges(this.fragments, ranges)
 		this.treeLen = Math.min(this.treeLen, ranges[0].fromA)
 		if (!this.pending) this.parse = null
+		this.steps = -Infinity
 	}
 
 	/// Stop a (non-mixed) parse where it is, keeping what it parsed.

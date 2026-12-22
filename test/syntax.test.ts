@@ -369,3 +369,47 @@ test("a mixed-language file is colored on its first frame, before its margin is 
 	expect(colored).toBe(41)
 	expect(driver.progress.treeLen).toBeLessThan(state.doc.line(3000).to)
 })
+
+// Until the edited text is parsed again (seconds, on a slow phone with
+// a file Lezer can't reparse incrementally), the lines an edit changed
+// keep their colors instead of turning plain (Acode#3008).
+test("edited lines keep their colors, mapped, until they are parsed again", async () => {
+	let jsdoc = new LanguageSupport(javascriptLanguage.configure({wrap: parseMixed(() => null)}))
+	let doc = Array.from({length: 400}, (_, i) => `const value${i} = "text ${i}" // note`).join("\n")
+	let edit = (changes: {from: number, to?: number, insert?: string}, line: number, parsed = false) => {
+		let state = EditorState.create({doc, extensions: jsdoc})
+		let queue: (() => void)[] = []
+		let driver = new SyntaxDriver(state, classHighlighter, () => {}, cb => queue.push(cb))
+		driver.budget = () => 1e9
+		driver.setVisible(state.doc.line(290).from, state.doc.line(310).to)
+		for (let i = 0; i < 100 && queue.length; i++) queue.shift()!()
+		driver.runsFor(290, 310, () => {})
+		let tr = state.update({changes})
+		// No parse fits in the edit's time slice.
+		;(driver as any).adoptStateTree = (driver as any).workCanonical = () => false
+		driver.update(tr.state, tr.changes)
+		let out: string[] = [], text = tr.state.doc.line(line).text
+		driver.runsFor(line, line, (_n, runs, exact) => {
+			expect(exact).toBe(parsed)
+			if (runs) out = Array.from({length: runs.length / 3}, (_, i) =>
+				text.slice(runs[i * 3], runs[i * 3 + 1]) + ":" + driver.classes[runs[i * 3 + 2]].replace(/tok-/g, "").split(" ")[0])
+		})
+		return out
+	}
+	let line = EditorState.create({doc}).doc.line(300), at = (s: string) => line.from + line.text.indexOf(s)
+	let rest = ["=:operator", "\"text 299\":string", "// note:comment"]
+	// Typing in and right after a token, deleting, inserting at the line's start.
+	expect(edit({from: at("lue"), insert: "X"}, 300)).toEqual(["const:keyword", "vaXlue299:variableName", ...rest])
+	expect(edit({from: at(" ="), insert: "X"}, 300)).toEqual(["const:keyword", "value299X:variableName", ...rest])
+	expect(edit({from: at("lue"), to: at("lue") + 1}, 300)).toEqual(["const:keyword", "vaue299:variableName", ...rest])
+	expect(edit({from: line.from, insert: "  "}, 300)).toEqual(["const:keyword", "value299:variableName", ...rest])
+	// Splitting a line (what's before the edit is still parsed), and
+	// joining it with the next one.
+	expect(edit({from: at("="), insert: "\n"}, 300, true)).toEqual(["const:keyword", "value299:variableName"])
+	expect(edit({from: at("="), insert: "\n"}, 301)).toEqual(rest)
+	expect(edit({from: line.to, to: line.to + 1}, 300)).toEqual(["const:keyword", "value299:variableName", ...rest,
+		"const:keyword", "value300:variableName", "=:operator", "\"text 300\":string", "// note:comment"])
+	// Deleting across lines.
+	expect(edit({from: at("="), to: at("=") + line.length + 1}, 300)).toEqual(["const:keyword", "value299:variableName",
+		"=:operator", "\"text 300\":string", "// note:comment"])
+})

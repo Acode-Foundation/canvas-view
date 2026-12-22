@@ -129,7 +129,7 @@ test("lines kept across edits match fresh highlighting and brackets", async () =
 	let {reusedUntil} = await import("../src/view/syntax")
 	let {RainbowBrackets} = await import("../src/view/brackets")
 	let {makeFixture} = await import("../demo/fixtures")
-	let {ensureSyntaxTree, syntaxTree} = await import("@codemirror/language")
+	let {ensureSyntaxTree} = await import("@codemirror/language")
 	let {highlightTree} = await import("@lezer/highlight")
 	let {parseMixed} = await import("@lezer/common")
 	let {cssLanguage} = await import("@codemirror/lang-css")
@@ -146,11 +146,13 @@ test("lines kept across edits match fresh highlighting and brackets", async () =
 	for (let seed of [11, 12345]) for (let [ext, kind] of [[javascript(), "js"], [html(), "html"], [jsdoc, "js"]] as const) {
 		let rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
 		let state = EditorState.create({doc: makeFixture(kind, 500), extensions: ext})
-		ensureSyntaxTree(state, state.doc.length, 1e9)
+		// The finished parse, not `syntaxTree(state)`: that one is partial
+		// when a transaction's parse ran out of its 20ms (a busy machine).
+		let tree = ensureSyntaxTree(state, state.doc.length, 1e9)!
 		let mapped = new RainbowBrackets(colors)
 		let kept = 0, confirmed = 0
 		for (let i = 0; i < 200; i++) {
-			let doc = state.doc, t0 = syntaxTree(state)
+			let doc = state.doc, t0 = tree
 			let at = 30 + rnd(doc.lines - 100), last = at + 60
 			for (let n = at - 20; n <= last; n++) mapped.lineBrackets(doc, t0, t0.length, n)
 			// Runs as cached before the edit (mounts are set by mutation).
@@ -161,8 +163,7 @@ test("lines kept across edits match fresh highlighting and brackets", async () =
 			let text = rnd(5) == 0 && del ? "" : inserts[rnd(inserts.length)]
 			let tr = state.update({changes: {from: pos, to: pos + del, insert: text}})
 			state = tr.state
-			ensureSyntaxTree(state, state.doc.length, 1e9)
-			let t1 = syntaxTree(state), delta = text.length - del, until = -1
+			let t1 = tree = ensureSyntaxTree(state, state.doc.length, 1e9)!, delta = text.length - del, until = -1
 			mapped.mapEdit(tr.changes, doc, state.doc, t1, t1.length)
 			let held = (mapped as any).pending
 			let fresh = new RainbowBrackets(colors)

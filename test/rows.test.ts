@@ -2,7 +2,7 @@ import {expect, test} from "bun:test"
 import {EditorState, Text} from "@codemirror/state"
 import type {GlyphAtlas} from "../src/core/atlas"
 import {LineLayouts} from "../src/view/layout"
-import {LineModel} from "../src/view/lines"
+import {LineModel, tabRows, type WrapIndent} from "../src/view/lines"
 
 const atlas = {cellsOf: () => 1, shapedCells: (t: string) => t.length} as unknown as GlyphAtlas
 
@@ -59,4 +59,25 @@ test("a slice interrupted by an edit measures its chunk again", () => {
 	while (!lines.measureIdle(1, 1, performance.now() + 0.02).done) {}
 	expect(lines.totalRows).toBe(fresh.totalRows)
 	for (let n = 1; n <= 40; n++) expect(lines.rowOf(n)).toBe(fresh.rowOf(n))
+})
+
+// Measuring counts the rows of tabbed lines without laying them out
+// (`tabRows`): the count must be the one the drawn line gets.
+test("rows of tabbed lines match their layout", () => {
+	let seed = 5, rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+	let parts = ["\t", "\t", " ", "  ", "foo", "barbaz", "x", "=", "===", "=>", "(", ")", "{", "}", ",", ";", ".", "longidentifiername", "\"s\"", "&&"]
+	let modes: WrapIndent[] = ["none", "same", "indent", "deepIndent", 2, 5]
+	let wrapped = 0
+	for (let i = 0; i < 20000; i++) {
+		let text = "\t".repeat(rnd(5))
+		for (let k = rnd(24); k >= 0; k--) text += parts[rnd(parts.length)]
+		let {lines, host} = model(Text.of([text])), wrap = 1 + rnd(50), mode = modes[rnd(modes.length)]
+		host.layouts.tabSize = [1, 2, 3, 4, 8][rnd(5)]
+		lines.setWrap(wrap, mode)
+		let rows = lines.vline(1).rows
+		if (rows > 1) wrapped++
+		if (tabRows(text, wrap, lines.indentOf(text), host.layouts.tabSize) != rows)
+			throw new Error(`${rows} rows expected: ${JSON.stringify({text, wrap, mode, tab: host.layouts.tabSize})}`)
+	}
+	expect(wrapped).toBeGreaterThan(5000)
 })

@@ -21,6 +21,10 @@ export interface Cluster {
 /// cell per character, column == offset.
 export const simpleLine = /^[\x20-\x7e]*$/
 
+/// Matches lines of printable ASCII and tabs, whose rows can be counted
+/// without laying them out (`tabRows`).
+export const tabbedLine = /^[\t\x20-\x7e]*$/
+
 const needsSegmenting = /[^\x00-\x7f]/
 // Scripts whose letters join, reorder or stack across grapheme
 // boundaries (Arabic/Hebrew, Indic, Thai/Lao, Tibetan, Myanmar,
@@ -87,7 +91,28 @@ export class LineLayouts {
 		return found
 	}
 
+	/// Clusters of an ASCII line (with tabs or control characters): one
+	/// per character, nothing to segment, shape or measure. Every line of
+	/// a tab-indented file is one of these.
+	private asciiLayout(text: string): Cluster[] {
+		let out: Cluster[] = [], col = 0, tab = this.tabSize
+		for (let i = 0; i < text.length; i++) {
+			let code = text.charCodeAt(i), cells = 1, kind = ClusterKind.Text, str = text[i]
+			if (code == 9) {
+				cells = tabCells(col, tab)
+				kind = ClusterKind.Tab
+			} else if (code < 32 || code == 127) {
+				str = String.fromCharCode(code == 127 ? 0x2421 : 0x2400 + code)
+				kind = ClusterKind.Control
+			}
+			out.push({from: i, to: i + 1, col, cells, text: str, kind})
+			col += cells
+		}
+		return out
+	}
+
 	private layout(text: string): Cluster[] {
+		if (!needsSegmenting.test(text)) return this.asciiLayout(text)
 		let out: Cluster[] = [], col = 0, atlas = this.atlas(), tab = this.tabSize
 		let push = (from: number, to: number, seg: string) => {
 			let code = seg.charCodeAt(0)

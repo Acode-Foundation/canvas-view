@@ -34,6 +34,18 @@ describe("LineLayouts", () => {
 		expect(l.offsetAtColumn(text, 4.2)).toBe(1)
 	})
 
+	test("ASCII lines with tabs and control characters", () => {
+		let clusters = layouts().get("\ta\x01\x7f\tb")!
+		expect(clusters.map(c => [c.from, c.to, c.col, c.cells, c.text, c.kind])).toEqual([
+			[0, 1, 0, 4, "\t", ClusterKind.Tab],
+			[1, 2, 4, 1, "a", ClusterKind.Text],
+			[2, 3, 5, 1, "\u2401", ClusterKind.Control],
+			[3, 4, 6, 1, "\u2421", ClusterKind.Control],
+			[4, 5, 7, 1, "\t", ClusterKind.Tab],
+			[5, 6, 8, 1, "b", ClusterKind.Text],
+		])
+	})
+
 	test("tabs stop at least half a cell away", () => {
 		expect(tabCells(0, 4)).toBe(4)
 		expect(tabCells(3, 4)).toBe(1)

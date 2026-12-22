@@ -2,7 +2,7 @@ import type {ChangeDesc, Text} from "@codemirror/state"
 import type {WidgetType} from "@codemirror/view"
 import type {CanvasWidgetSpec, DecoState, PointDeco} from "./decorations"
 import {autoLevel, bidiLevels, isBidiSpace, type LevelRun, reorderRuns, rtlChars, type Span} from "./bidi"
-import {type Cluster, ClusterKind, type LineLayouts, retab, simpleLine, tabCells} from "./layout"
+import {type Cluster, ClusterKind, type LineLayouts, retab, simpleLine, tabbedLine, tabCells} from "./layout"
 import {RowMap} from "./rowmap"
 
 export const enum PieceKind { Text = 0, Widget = 1, Replace = 2 }
@@ -541,6 +541,7 @@ export class LineModel {
 		}
 		if (!wrap) return 1
 		if (simpleLine.test(text)) return asciiRows(text, wrap, this.indentOf(text))
+		if (tabbedLine.test(text)) return tabRows(text, wrap, this.indentOf(text), this.host.layouts.tabSize)
 		return this.vline(n).rows
 	}
 
@@ -1155,6 +1156,36 @@ export function asciiBreaks(text: string, cols: number, out: number[], indent = 
 		start = brk
 	}
 	return out
+}
+
+/// Rows of a line of printable ASCII and tabs wrapped at `cols`: what
+/// `unitBreaks` gives, without building the line's clusters. Measuring
+/// a tab-indented file through its layouts took 5 times as long as the
+/// same file indented with spaces, and pushed the lines on screen out
+/// of the layout caches.
+export function tabRows(text: string, cols: number, indent: number, tab: number) {
+	let len = text.length
+	if (len * tab <= cols) return 1
+	let rows = 1, col = 0, rowStart = 0, rowIndent = 0, opp = -1, content = false, prev: number = BC.Space
+	for (let i = 0; i < len; i++) {
+		let code = text.charCodeAt(i), kind = asciiClass[code]
+		if (content && col > rowStart && canBreak(prev, kind)) opp = col
+		prev = kind
+		if (kind == BC.Space) {
+			// Tabs stop at the row's tab stops.
+			col += code == 9 ? tabCells(col - rowStart + rowIndent, tab) : 1
+			continue
+		}
+		while (col + 1 - rowStart > cols - rowIndent && col > rowStart) {
+			rowStart = opp > rowStart ? opp : col
+			rowIndent = indent
+			opp = -1
+			rows++
+		}
+		content = true
+		col++
+	}
+	return rows
 }
 
 /// Greedy wrapping over layout units (clusters, widgets) with the same

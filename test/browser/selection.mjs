@@ -869,6 +869,34 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	})
 	await touch("touchEnd")
 	check("ios: the loupe's glass keeps a light theme light", glass.black < 0.005 && glass.light > 0.3, JSON.stringify(glass))
+	// The edge bends the text like iOS 26's: over a source whose red and
+	// green are its x and y, each pixel of the loupe tells where it's from.
+	let bend = await page.evaluate(() => {
+		let dpr = devicePixelRatio, source = document.createElement("canvas")
+		source.width = source.height = 250 * dpr
+		let cx = source.getContext("2d"), map = cx.createImageData(source.width, source.height)
+		for (let i = 0; i < map.data.length; i += 4) {
+			map.data[i] = i / 4 % source.width / dpr
+			map.data[i + 1] = (i / 4 / source.width | 0) / dpr
+			map.data[i + 3] = 255
+		}
+		cx.putImageData(map, 0, 0)
+		let m = view.magnifier, glass = m.glass
+		m.glass = document.createElement("canvas")
+		m.show(source, 125, 125, {width: 250, height: 250, lineHeight: 17, fontSize: 12, dark: m.glassDark})
+		m.glass = glass
+		let read = (x, y) => m.dom.getContext("2d").getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data
+		// Distance from the edge → the source's, in the loupe's pixels.
+		let from = e => ({
+			left: (read(e, 42)[0] - 79) * 1.25, right: (171 - read(115 - e, 42)[0]) * 1.25,
+			top: (read(57, e)[1] - 91) * 1.25, bottom: (159 - read(57, 85 - e)[1]) * 1.25
+		})
+		let o = {rim: from(0.75), squeezed: from(5), flat: from(15)}
+		m.hide()
+		return o
+	})
+	let within = (o, to, by) => Object.values(o).every(v => Math.abs(v - to) < by)
+	check("ios: the loupe's edge mirrors the text, then squeezes it", within(bend.rim, 12.1, 2.5) && within(bend.squeezed, 7.1, 2) && within(bend.flat, 15, 1.5), JSON.stringify(bend))
 }
 
 await browser.close()

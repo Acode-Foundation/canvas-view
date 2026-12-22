@@ -19,6 +19,15 @@ const MAX_FONT_SIZE = 28
 /// The center of UIKit's loupe sits this far above the row's (CSS px),
 /// whatever the row's height.
 const IOS_RISE = 75
+/// How far in from its edge UIKit's loupe bends the text (CSS px).
+const BEND_DEPTH = 10
+
+/// Where iOS 26's loupe takes the text `e` from its edge from, as a
+/// distance from the edge too (both in bend depths). Fitted to its
+/// pixels over a page whose colors encode their position: text is
+/// squeezed toward the middle of the bend, then mirrored, so the edge
+/// itself shows what's 14px in.
+function bendSource(e: number) { return e + 1.4 * (1 - e) ** 2.75 }
 
 /// A loupe over the text a finger is selecting, like Android's text
 /// magnifier: the handle (or the long-pressed selection end) hides the
@@ -96,6 +105,7 @@ export class Magnifier {
 		cx.imageSmoothingEnabled = true
 		cx.drawImage(source, sx * scale, sy * scale, sw * scale, sh * scale, 0, 0, this.dom.width, this.dom.height)
 		if (ios) {
+			this.bendEdge(cx)
 			if (!this.glass || this.glassDark != view.dark) this.glass = this.drawGlass(view.dark)
 			cx.drawImage(this.glass, 0, 0)
 		}
@@ -113,9 +123,45 @@ export class Magnifier {
 		}
 	}
 
+	/// Bend the copied text at the edge like glass, in rings a pixel wide,
+	/// from the edge inward. Each shows the text from a bit further in,
+	/// moved along the edge's normal: from the center of the round ends,
+	/// and vertically between them.
+	private bendEdge(cx: CanvasRenderingContext2D) {
+		let {width: w, height: h} = this.dom, r = h / 2, dpr = this.size.dpr
+		// A configured size that's taller than wide has no such ends.
+		if (w < h) return
+		// The pattern keeps the text as it is now, under the rings drawn over it.
+		let text = cx.createPattern(this.dom, "no-repeat")
+		if (!text) return
+		let depth = Math.min(BEND_DEPTH * dpr, r / 2)
+		cx.save()
+		cx.fillStyle = text
+		for (let e = 0; e < depth; e++) {
+			let mid = Math.min(e + 0.5, depth) / depth
+			// The canvas is transformed, not the pattern: Safari doesn't see
+			// a pattern's transform change once it's the fill style.
+			let scale = (r - mid * depth) / (r - bendSource(mid) * depth), shift = r * (1 - scale)
+			// Reaches a pixel under the next ring, so no seam shows.
+			let outer = (r - e) / scale, inner = (r - e - 2) / scale
+			for (let side = -1; side <= 1; side += 2) {
+				let x = side < 0 ? r : w - r, from = side * Math.PI / -2, to = from + Math.PI
+				cx.setTransform(scale, 0, 0, scale, x * (1 - scale), shift)
+				cx.beginPath()
+				cx.arc(x, r, outer, from, to)
+				cx.arc(x, r, inner, to, from, true)
+				cx.fill()
+			}
+			cx.setTransform(1, 0, 0, scale, 0, shift)
+			cx.fillRect(r - 1, r - outer, w - h + 2, outer - inner)
+			cx.fillRect(r - 1, r + inner, w - h + 2, outer - inner)
+		}
+		cx.restore()
+	}
+
 	/// The glass over the text: shading from the edges, a bright rim and
-	/// the shadow below, with values sampled from iOS 26's loupe (its
-	/// edge refraction is left out). Drawn once per size and theme.
+	/// the shadow below, with values sampled from iOS 26's loupe. Drawn
+	/// once per size and theme.
 	private drawGlass(dark: boolean) {
 		let el = document.createElement("canvas"), cx = el.getContext("2d")!
 		let w = el.width = this.dom.width, h = el.height = this.dom.height, dpr = this.size.dpr, r = Math.min(w, h) / 2

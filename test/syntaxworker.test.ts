@@ -426,11 +426,61 @@ test("deleting the end of a document doesn't look like a hang", async () => {
 		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
 		let tr = state.update({changes: {from: state.doc.length - 1, to: state.doc.length}})
 		d.driver.update(tr.state, tr.changes)
-		await new Promise(resolve => setTimeout(resolve, 1200))
+		await new Promise(resolve => setTimeout(resolve, 1500))
 		expect(warnings).toEqual([])
 		expect(d.driver.progress.worker).toBe(true)
 		d.driver.destroy()
 	} finally {
 		console.warn = warn
 	}
+})
+
+test("a pause in typing doesn't look like a hang, however short the timeout", async () => {
+	let warn = console.warn, warnings: string[] = []
+	console.warn = (m: string) => warnings.push(m)
+	try {
+		let state = stateWith(js, javascript(), syntaxWorker(inProcess(languages), {timeout: 200}))
+		let d = driverFor(state)
+		d.driver.setVisible(0, 1500)
+		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+		// The worker last spoke just under `BUSY_EVERY` before the edit.
+		await new Promise(resolve => setTimeout(resolve, 350))
+		let tr = state.update({changes: {from: 900, insert: "x"}})
+		state = tr.state
+		d.driver.update(state, tr.changes)
+		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+		expect(warnings).toEqual([])
+		expect(d.driver.progress.worker).toBe(true)
+		d.driver.destroy()
+	} finally {
+		console.warn = warn
+	}
+})
+
+test("the worker is never silent for much longer than it says while it owes a tree", async () => {
+	let last = 0, gap = 0, create = inProcess(languages)
+	let timing = () => {
+		let port = create(), listen = port.addEventListener.bind(port)
+		port.addEventListener = (type, listener) => listen(type, e => {
+			if (type == "message") {
+				if (last) gap = Math.max(gap, performance.now() - last)
+				last = performance.now()
+			}
+			listener(e)
+		})
+		return port
+	}
+	let state = stateWith(js, javascript(), syntaxWorker(timing))
+	let d = driverFor(state)
+	d.driver.setVisible(0, 1500)
+	await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+	gap = 0
+	// Shortly before the worker would have to speak again.
+	await new Promise(resolve => setTimeout(resolve, last + 340 - performance.now()))
+	let tr = state.update({changes: {from: 900, insert: "x"}})
+	d.driver.update(tr.state, tr.changes)
+	await new Promise(resolve => setTimeout(resolve, 700))
+	expect(gap).toBeGreaterThan(0)
+	expect(gap).toBeLessThan(540)
+	d.driver.destroy()
 })

@@ -235,9 +235,9 @@ export function serveSyntax(languages: SyntaxLanguages, scope: SyntaxWorkerScope
 		if (!next) {
 			clearTimeout(waiting)
 			if (pause == Infinity) return
-			waiting = setTimeout(schedule, pause)
-			// It still owes a tree: not a hang.
-			if (now - lastPost > BUSY_EVERY) post({t: "busy"})
+			// It still owes a tree: say so as often as while parsing.
+			if (now - lastPost >= BUSY_EVERY) post({t: "busy"})
+			waiting = setTimeout(schedule, Math.min(pause, lastPost + BUSY_EVERY - now))
 			return
 		}
 		try {

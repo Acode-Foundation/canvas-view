@@ -16,8 +16,8 @@ export interface SyntaxWorkerLike {
 
 export interface SyntaxWorkerOptions {
 	/// How long the worker may stay silent while it owes a tree before
-	/// it's given up on (ms, default 10000). It reports progress every
-	/// 400ms while parsing.
+	/// it's given up on (ms, default 10000, at least 1000). It reports
+	/// progress every 400ms until then.
 	timeout?: number
 }
 
@@ -42,6 +42,8 @@ export function syntaxWorker(create: () => SyntaxWorkerLike, options: SyntaxWork
 	if (!client) clients.set(create, client = new WorkerClient(create, options.timeout ?? 10_000))
 	return syntaxWorkerFacet.of(client)
 }
+
+const MIN_TIMEOUT = 1000
 
 const clients = new WeakMap<() => SyntaxWorkerLike, WorkerClient>()
 
@@ -176,6 +178,9 @@ export class WorkerClient {
 	private limit: number
 
 	constructor(private create: () => SyntaxWorkerLike, timeout: number) {
+		// Shorter ones would take a healthy worker for a hung one between
+		// two of its reports.
+		timeout = Math.max(MIN_TIMEOUT, timeout)
 		this.tick = Math.min(1000, Math.max(10, timeout / 5))
 		this.limit = Math.ceil(timeout / this.tick)
 	}

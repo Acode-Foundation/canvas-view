@@ -415,3 +415,22 @@ test("a scrolling screen doesn't make the worker parse a long call chain over an
 	expect(steps).toBeGreaterThan(full / 2)
 	expect(steps).toBeLessThan(full * 6)
 }, 30_000)
+
+test("deleting the end of a document doesn't look like a hang", async () => {
+	let warn = console.warn, warnings: string[] = []
+	console.warn = (m: string) => warnings.push(m)
+	try {
+		let state = stateWith(js, javascript(), syntaxWorker(inProcess(languages), {timeout: 500}))
+		let d = driverFor(state)
+		d.driver.setVisible(0, 1500)
+		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+		let tr = state.update({changes: {from: state.doc.length - 1, to: state.doc.length}})
+		d.driver.update(tr.state, tr.changes)
+		await new Promise(resolve => setTimeout(resolve, 1200))
+		expect(warnings).toEqual([])
+		expect(d.driver.progress.worker).toBe(true)
+		d.driver.destroy()
+	} finally {
+		console.warn = warn
+	}
+})

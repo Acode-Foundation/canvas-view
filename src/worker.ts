@@ -295,8 +295,12 @@ export function serveSyntax(languages: SyntaxLanguages, scope: SyntaxWorkerScope
 			let d = docs.get(m.id)
 			if (!d) return
 			d.touched = ++touch
-			if (m.t == "edit") d.edit(ChangeSet.fromJSON(m.changes), m.version, m.have)
-			else if (m.t == "visible") d.visibleTo = Math.min(m.to, d.doc.length)
+			if (m.t == "edit") {
+				d.edit(ChangeSet.fromJSON(m.changes), m.version, m.have)
+				// Deleting the document's end leaves nothing to parse: say so,
+				// or the main thread waits for a tree and takes this for a hang.
+				if (!d.needsWork) post({t: "parsed", id: d.id, version: d.version, len: d.treeLen})
+			} else if (m.t == "visible") d.visibleTo = Math.min(m.to, d.doc.length)
 			schedule()
 		} catch (e) {
 			fail(m.id, e)

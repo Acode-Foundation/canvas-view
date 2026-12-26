@@ -18,14 +18,21 @@ import {type Input, IterMode, MountedTree, NodeProp, NodeType, type NodeSet, typ
 
 /// Node set fingerprint: the number of types and a hash of their names.
 export function setFingerprint(set: NodeSet): string {
+	let known = fingerprints.get(set)
+	if (known) return known
 	let h = 5381
 	for (let t of set.types) {
 		let name = t.name
 		for (let i = 0; i < name.length; i++) h = (h * 33 + name.charCodeAt(i)) | 0
 		h = (h * 33 + 44) | 0
 	}
-	return set.types.length + ":" + (h >>> 0).toString(36)
+	let found = set.types.length + ":" + (h >>> 0).toString(36)
+	fingerprints.set(set, found)
+	return found
 }
+
+/// Node sets don't change, and every tree received asks for one's.
+const fingerprints = new WeakMap<NodeSet, string>()
 
 /// A parser's identity for checking that both sides parse alike: its
 /// node set, dialect, top rule and how many wrappers (parseMixed) it has.

@@ -299,7 +299,7 @@ export class SyntaxDriver {
 				this.keepReused(near, source, tree, w.to - delta, w.tree!, w.source, w.to, w.from, delta)
 		}
 		if (this.treeDoc && this.treeDoc !== this.doc) this.sinceTree = this.sinceTree ? this.sinceTree.compose(changes) : changes
-		this.remote?.edit(changes, this.doc)
+		this.remote?.edit(changes, this.doc, this.treeLen)
 		this.version++
 		this.noteChanged(ranges[0].fromB, this.doc.length)
 		this.editing = false
@@ -521,10 +521,14 @@ export class SyntaxDriver {
 			visible: this.visibleTo,
 			seed,
 			since: seed && this.treeDoc !== this.doc ? this.sinceTree : null,
+			have: this.treeLen,
 			onTree: (tree, len, doc, since) => {
 				if (this.remote != remote) return
 				this.remoteStarted = true
 				this.remoteTree(tree, len, doc, since)
+			},
+			onParsed: () => {
+				if (this.remote == remote) this.remoteStarted = true
 			},
 			onFail: () => {
 				if (this.remote != remote) return

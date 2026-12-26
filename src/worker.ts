@@ -40,6 +40,10 @@ const SLICE = 25
 /// the screen's tree comes before the whole document's.
 const STAGE_AHEAD = 30_000
 const MIXED_STAGE_AHEAD = 3000
+/// After an edit, text past the screen waits until the user has paused
+/// this long: the next key would drop its tree right after the main
+/// thread decoded it (on a slow phone, half the trees sent).
+const TYPING_PAUSE = 300
 /// While parsing, the worker says so at least this often (the main
 /// thread treats a long silence while it owes a tree as a hang).
 const BUSY_EVERY = 400
@@ -64,6 +68,13 @@ class WorkerDoc {
 	encoder = new TreeEncoder()
 	mixed: boolean
 	touched = 0
+	/// How far the main thread has `doc` parsed (CodeMirror's language
+	/// field reparses every edit itself, usually all of it): trees that
+	/// don't reach further aren't sent. While the user typed, nearly every
+	/// tree was copied over only to be dropped there.
+	have = 0
+	/// When the last edit came.
+	private edited = -Infinity
 	/// Multiplies how far past the screen stages go. Lezer can't reuse
 	/// some trees (it splits a chain of hundreds of calls at places that
 	/// move with every parse), so each stage starts over: following a
@@ -86,8 +97,15 @@ class WorkerDoc {
 	/// the document's end otherwise.
 	get stage() {
 		let doc = this.doc.length, ahead = (this.mixed ? MIXED_STAGE_AHEAD : STAGE_AHEAD) * this.stretch
-		if (this.treeLen >= Math.min(this.visibleTo + ahead / 2, doc)) return doc
+		if (Math.max(this.treeLen, this.have) >= Math.min(this.visibleTo + ahead / 2, doc)) return doc
 		return Math.min(doc, this.visibleTo + ahead)
+	}
+
+	/// How long to leave this document alone: until the user stops typing
+	/// once the visible text is parsed (here or on the main thread).
+	wait(now: number) {
+		if (Math.max(this.treeLen, this.have) < Math.min(this.visibleTo, this.doc.length)) return 0
+		return Math.max(0, this.edited + TYPING_PAUSE - now)
 	}
 
 	get needsWork() { return !!this.parse || this.treeLen < this.doc.length }
@@ -131,8 +149,10 @@ class WorkerDoc {
 		}
 	}
 
-	edit(changes: ChangeSet, version: number) {
+	edit(changes: ChangeSet, version: number, have: number) {
 		let old = this.doc
+		this.have = have
+		this.edited = performance.now()
 		this.doc = changes.apply(old)
 		this.version = version
 		let ranges = rangesOf(changes)
@@ -170,6 +190,7 @@ export function serveSyntax(languages: SyntaxLanguages, scope: SyntaxWorkerScope
 	// Messages for documents still being opened (their parser may load).
 	let opening = new Map<number, ToWorker[]>()
 	let touch = 0, lastPost = 0, scheduled = false
+	let waiting: ReturnType<typeof setTimeout> | undefined
 
 	let post = (message: FromWorker, transfer: Transferable[] = []) => {
 		lastPost = performance.now()
@@ -204,13 +225,25 @@ export function serveSyntax(languages: SyntaxLanguages, scope: SyntaxWorkerScope
 	}
 
 	let pump = () => {
-		let end = performance.now() + SLICE
-		let next: WorkerDoc | null = null
-		for (let d of docs.values()) if (d.needsWork && (!next || d.touched > next.touched)) next = d
-		if (!next) return
+		let now = performance.now(), end = now + SLICE
+		let next: WorkerDoc | null = null, pause = Infinity
+		for (let d of docs.values()) if (d.needsWork) {
+			let wait = d.wait(now)
+			if (wait) pause = Math.min(pause, wait)
+			else if (!next || d.touched > next.touched) next = d
+		}
+		if (!next) {
+			clearTimeout(waiting)
+			if (pause == Infinity) return
+			// It still owes a tree: say so as often as while parsing.
+			if (now - lastPost >= BUSY_EVERY) post({t: "busy"})
+			waiting = setTimeout(schedule, Math.min(pause, lastPost + BUSY_EVERY - now))
+			return
+		}
 		try {
 			let tree = next.work(end)
-			if (tree) send(next, tree)
+			if (tree && next.treeLen > next.have) send(next, tree)
+			else if (tree) post({t: "parsed", id: next.id, version: next.version, len: next.treeLen})
 		} catch (e) {
 			fail(next.id, e)
 		}
@@ -262,8 +295,12 @@ export function serveSyntax(languages: SyntaxLanguages, scope: SyntaxWorkerScope
 			let d = docs.get(m.id)
 			if (!d) return
 			d.touched = ++touch
-			if (m.t == "edit") d.edit(ChangeSet.fromJSON(m.changes), m.version)
-			else if (m.t == "visible") d.visibleTo = Math.min(m.to, d.doc.length)
+			if (m.t == "edit") {
+				d.edit(ChangeSet.fromJSON(m.changes), m.version, m.have)
+				// Deleting the document's end leaves nothing to parse: say so,
+				// or the main thread waits for a tree and takes this for a hang.
+				if (!d.needsWork) post({t: "parsed", id: d.id, version: d.version, len: d.treeLen})
+			} else if (m.t == "visible") d.visibleTo = Math.min(m.to, d.doc.length)
 			schedule()
 		} catch (e) {
 			fail(m.id, e)

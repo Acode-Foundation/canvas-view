@@ -98,6 +98,34 @@ for (let kind of ["html", "js"]) {
 	await main.page.close()
 }
 
+// While typing, CodeMirror's language field reparses the whole document
+// in each transaction: the worker says it's done too, without sending
+// (and the main thread decoding) a tree that would only be dropped.
+{
+	let {page, errors, warnings} = await open("kind=js&lines=20000&worker=1")
+	await parsed(page)
+	await page.evaluate(() => {
+		view.focus()
+		view.dispatch({selection: {anchor: view.state.doc.line(30).to}, scrollIntoView: true})
+	})
+	await page.waitForFunction(() => cmApi.syntaxTree(view.state).length == view.state.doc.length)
+	await page.evaluate(() => {
+		let remote = view.syntax.remote
+		window.got = {trees: 0, parsed: 0}
+		for (let [name, key] of [["receive", "trees"], ["parsed", "parsed"]]) {
+			let was = remote[name]
+			remote[name] = function (m) { got[key]++; return was.call(this, m) }
+		}
+	})
+	for (let ch of "let typed = 1") { await page.keyboard.type(ch); await sleep(40) }
+	await sleep(500)
+	let got = await page.evaluate(() => got), p = await parsed(page)
+	check("typing: trees the main thread has aren't sent", got.trees <= 2 && got.parsed >= 1, JSON.stringify(got))
+	check("typing: still parsed in the worker", p.worker && p.treeLen == p.docLength && !errors.length && !warnings.length,
+		JSON.stringify({p, errors, warnings}))
+	await page.close()
+}
+
 // Right after loading a mixed-language file, a fling at 6× CPU: the
 // main thread parses only one slice per frame while it moves, so colors
 // come from the worker. (CDP's throttling doesn't slow workers, so this

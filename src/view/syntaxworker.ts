@@ -51,8 +51,9 @@ export const syntaxWorkerFacet = Facet.define<WorkerClient, WorkerClient | null>
 
 /// A document parsed by the worker.
 export interface RemoteDoc {
-	/// Send an edit (`doc` is the document after it).
-	edit(changes: ChangeSet, doc: Text): void
+	/// Send an edit (`doc` is the document after it, `have` how far it's
+	/// parsed here: the worker sends only trees that reach further).
+	edit(changes: ChangeSet, doc: Text, have: number): void
 	/// The end of the visible text.
 	visible(to: number): void
 	close(): void
@@ -68,9 +69,13 @@ export interface RemoteSpec {
 	/// `since` maps to `doc`.
 	seed: {tree: Tree, len: number, doc: Text} | null
 	since: ChangeSet | null
+	/// How far `doc` is parsed here.
+	have: number
 	/// A tree from the worker: parsed up to `len` for `doc`, which
 	/// `since` (null if none) maps to the current document.
 	onTree(tree: Tree, len: number, doc: Text, since: ChangeSet | null): void
+	/// The worker parsed the document, no further than it is here.
+	onParsed(): void
 	/// The worker won't parse this document (any more).
 	onFail(reason: string): void
 }
@@ -99,11 +104,11 @@ class RemoteDocImpl implements RemoteDoc {
 		return doc.length > 0 && !(this.treeVersion == this.version && this.treeLen >= doc.length)
 	}
 
-	edit(changes: ChangeSet, doc: Text) {
+	edit(changes: ChangeSet, doc: Text, have: number) {
 		if (this.closed) return
 		this.version++
 		this.history.push({version: this.version, doc, changes})
-		this.client.post({t: "edit", id: this.id, version: this.version, changes: changes.toJSON()})
+		this.client.post({t: "edit", id: this.id, version: this.version, changes: changes.toJSON(), have})
 	}
 
 	visible(to: number) {
@@ -132,10 +137,23 @@ class RemoteDocImpl implements RemoteDoc {
 		}
 		let since: ChangeSet | null = null
 		for (let j = i + 1; j < this.history.length; j++) since = since ? since.compose(this.history[j].changes!) : this.history[j].changes
-		this.history.splice(0, i)
-		this.treeVersion = m.version
-		this.treeLen = m.len
+		this.reached(i, m.len)
 		this.spec.onTree(tree, m.len, base.doc, since)
+	}
+
+	/// The worker parsed as far as this side had already.
+	parsed(m: Extract<FromWorker, {t: "parsed"}>) {
+		if (this.closed) return
+		let i = this.history.findIndex(h => h.version == m.version)
+		if (i < 0) return this.fail(`Unknown version ${m.version}`)
+		this.reached(i, m.len)
+		this.spec.onParsed()
+	}
+
+	private reached(i: number, len: number) {
+		this.history.splice(0, i)
+		this.treeVersion = this.history[0].version
+		this.treeLen = len
 	}
 
 	fail(reason: string, warn = true) {
@@ -186,7 +204,7 @@ export class WorkerClient {
 		this.docs.set(doc.id, doc)
 		this.post({t: "open", id: doc.id, lang: spec.lang, fp: parserFingerprint(spec.parser), text: text.toString(),
 				   version: 0, visible: spec.visible, seed, seedLen}, seed ? transferables(seed) : [])
-		if (seed && spec.since && text !== spec.doc) doc.edit(spec.since, spec.doc)
+		if (seed && spec.since && text !== spec.doc) doc.edit(spec.since, spec.doc, spec.have)
 		this.watch()
 		return this.dead ? null : doc
 	}
@@ -240,6 +258,8 @@ export class WorkerClient {
 				for (let {message, transfer} of queue) this.post(message, transfer)
 			} else if (m.t == "tree") {
 				this.docs.get(m.id)?.receive(m)
+			} else if (m.t == "parsed") {
+				this.docs.get(m.id)?.parsed(m)
 			} else if (m.t == "unsupported") {
 				this.docs.get(m.id)?.fail(m.reason, false)
 			} else if (m.t == "error") {

@@ -243,7 +243,11 @@ transferred array, mounted trees with the main thread's own nested
 parsers (found by calling the `parseMixed` wrappers' `nest` on the
 node, so incremental reparses reuse them), and everything the main
 thread already has by reference (kept while the worker's fragments may
-reuse it). Every failure falls back to main-thread parsing: the worker
+reuse it). Edits say how far the main thread has the new document parsed
+(CodeMirror's field reparses it in each transaction): a tree that reaches
+no further is answered with a `parsed` message instead of being sent.
+Text past the screen waits until the user stops typing (`TYPING_PAUSE`),
+as the next key would drop its tree. Every failure falls back to main-thread parsing: the worker
 can't be created or doesn't load, reports an error, is silent for 10s
 while it owes a tree, speaks another protocol, sends a tree that
 doesn't decode, or lacks the language or has it configured differently

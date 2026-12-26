@@ -6,15 +6,16 @@ import type {EncodedTree} from "./treecodec"
 // (view/syntaxworker.ts) and the worker runtime (worker.ts).
 
 /// Bumped on any change to the messages or tree records.
-export const SYNTAX_PROTOCOL = 1
+export const SYNTAX_PROTOCOL = 2
 
 export type ToWorker =
 	| {t: "hello", protocol: number}
 	/// `seed`: a tree already parsed for `text` (up to `seedLen`).
 	| {t: "open", id: number, lang: string, fp: string, text: string, version: number, visible: number,
 	   seed: EncodedTree | null, seedLen: number}
-	/// `changes`: a ChangeSet's JSON, from the previous version.
-	| {t: "edit", id: number, version: number, changes: unknown}
+	/// `changes`: a ChangeSet's JSON, from the previous version. `have`:
+	/// how far the main thread has the new version parsed already.
+	| {t: "edit", id: number, version: number, changes: unknown, have: number}
 	| {t: "visible", id: number, to: number}
 	| {t: "close", id: number}
 
@@ -22,6 +23,9 @@ export type FromWorker =
 	| {t: "hello", protocol: number}
 	/// The document's tree for `version`, parsed up to `len`.
 	| {t: "tree", id: number, version: number, len: number, tree: EncodedTree}
+	/// The same, when the main thread has that much parsed itself: the tree
+	/// isn't sent.
+	| {t: "parsed", id: number, version: number, len: number}
 	/// Still working (sent while parsing takes long).
 	| {t: "busy"}
 	| {t: "unsupported", id: number, reason: string}

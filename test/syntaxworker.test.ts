@@ -2,11 +2,11 @@ import {expect, test} from "bun:test"
 import {EditorState, type Extension, type Text} from "@codemirror/state"
 import {html, htmlLanguage} from "@codemirror/lang-html"
 import {javascript, javascriptLanguage, jsxLanguage} from "@codemirror/lang-javascript"
-import {LanguageSupport, StreamLanguage} from "@codemirror/language"
+import {ensureSyntaxTree, LanguageSupport, StreamLanguage} from "@codemirror/language"
 import {parseMixed} from "@lezer/common"
 import {classHighlighter} from "@lezer/highlight"
 import {SyntaxDriver} from "../src/view/syntax"
-import {type SyntaxWorkerLike, syntaxWorker} from "../src/view/syntaxworker"
+import {type SyntaxWorkerLike, syntaxWorker, syntaxWorkerFacet} from "../src/view/syntaxworker"
 import {parserFingerprint} from "../src/core/treecodec"
 import {serveSyntax, type SyntaxLanguages} from "../src/worker"
 
@@ -296,6 +296,82 @@ test("languages whose trees can't be copied aren't sent to the worker", async ()
 	await tick()
 	expect(opened).toBe(0)
 })
+
+/// `create`, noting how far the trees the worker sends reach, and
+/// "parsed" for those it doesn't.
+function noting(create: () => SyntaxWorkerLike, seen: (number | string)[]) {
+	return () => {
+		let port = create(), listen = port.addEventListener.bind(port)
+		port.addEventListener = (type, listener) => listen(type, e => {
+			if (type == "message" && e.data.t == "tree") seen.push(e.data.len)
+			if (type == "message" && e.data.t == "parsed") seen.push("parsed")
+			listener(e)
+		})
+		return port
+	}
+}
+
+for (let [name, doc, lang] of [["JavaScript", js, javascript()], ["HTML", htmlDoc, html()]] as const) {
+	test(`${name}: trees the main thread has already aren't sent`, async () => {
+		let seen: (number | string)[] = []
+		let state = stateWith(doc, lang, syntaxWorker(noting(inProcess(languages), seen), {timeout: 1000}))
+		let d = driverFor(state)
+		d.driver.setVisible(0, 1500)
+		await settle(d, () => d.driver.progress.treeLen == doc.length)
+		// The state has the whole tree (the view shares it), so CodeMirror
+		// reparses all of it in each transaction.
+		ensureSyntaxTree(state, doc.length, 10_000)
+		seen.length = 0
+		for (let i = 0; i < 8; i++) {
+			let tr = state.update({changes: {from: 900 + i, insert: "x"}})
+			state = tr.state
+			d.driver.update(state, tr.changes)
+			expect(d.driver.progress.treeLen).toBe(state.doc.length)
+			await tick()
+		}
+		await settle(d, () => seen.length > 0)
+		expect(seen).toEqual(["parsed"])
+		// Nothing is owed: the watchdog doesn't give up on the worker.
+		await new Promise(resolve => setTimeout(resolve, 1300))
+		expect(d.driver.progress.worker).toBe(true)
+		expect(runs(d.driver, state)).toEqual(reference(state, lang))
+		// A state parsed only near the start (a transaction out of time)
+		// leaves the rest to the worker, which kept up with the edits.
+		let tr = state.update({changes: {from: 950, insert: "y"}})
+		state = stateWith(tr.state.doc, lang, syntaxWorkerFacet.of(state.facet(syntaxWorkerFacet)!))
+		d.driver.update(state, tr.changes)
+		expect(d.driver.progress.treeLen).toBeLessThan(state.doc.length)
+		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+		expect(seen).toContain(state.doc.length)
+		expect(d.driver.progress.worker).toBe(true)
+		expect(runs(d.driver, state)).toEqual(reference(state, lang))
+		d.driver.destroy()
+	}, 20_000)
+
+	test(`${name}: text past the screen waits while the user types, without looking like a hang`, async () => {
+		let seen: (number | string)[] = []
+		let state = stateWith(doc, lang, syntaxWorker(noting(inProcess(languages), seen), {timeout: 1000}))
+		let d = driverFor(state)
+		d.driver.setVisible(0, 1500)
+		await settle(d, () => d.driver.progress.treeLen == doc.length)
+		seen.length = 0
+		// Longer than the watchdog's patience.
+		for (let i = 0; i < 30; i++) {
+			let tr = state.update({changes: {from: 900 + i, insert: "x"}})
+			state = tr.state
+			d.driver.update(state, tr.changes)
+			expect(d.driver.progress.treeLen).toBeLessThan(state.doc.length)
+			d.run()
+			await new Promise(resolve => setTimeout(resolve, 60))
+		}
+		expect(d.driver.progress.worker).toBe(true)
+		expect(seen.filter(len => typeof len == "number" && len > doc.length)).toEqual([])
+		await settle(d, () => d.driver.progress.treeLen == state.doc.length)
+		expect(seen).toContain(state.doc.length)
+		expect(runs(d.driver, state)).toEqual(reference(state, lang))
+		d.driver.destroy()
+	}, 20_000)
+}
 
 // Lezer splits a chain of hundreds of calls at places that depend on
 // where the parse started, so a later stage can't reuse an earlier one.

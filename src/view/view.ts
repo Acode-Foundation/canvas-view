@@ -17,6 +17,7 @@ import {skipAtomicRanges, skipAtomsForSelection} from "./atomic"
 import {BlockLayer} from "./blocks"
 import {type CanvasWidgetSpec, DecoState, type PointDeco} from "./decorations"
 import {Gutters} from "./gutters"
+import {foldLineAround} from "./foldline"
 import {createInput, type InputHost, type InputLayout, type TextInput} from "./input"
 import {ClusterKind, LineLayouts} from "./layout"
 import {lineSide, moveVisually, rtlChars} from "./bidi"
@@ -3528,13 +3529,8 @@ export class CanvasView implements ScrollHost, InputHost {
 	private cursorFoldLine() {
 		let state = this.state, key = [state.selection.main.head, state.doc, syntaxTree(state), this.lines.version]
 		if (key.every((v, i) => v === this.cursorFold.key[i])) return this.cursorFold.line
-		let doc = state.doc, lines = this.lines, head = state.selection.main.head, found = 0
-		let cur = lines.vlineStart(doc.lineAt(head).number)
-		for (let n = cur, min = Math.max(1, cur - 300); n >= min; n = lines.vlineStart(n - 1)) {
-			let line = doc.line(n), range = foldable(state, line.from, line.to)
-			if (range && range.to >= head) { found = n; break }
-			if (n == 1) break
-		}
+		let lines = this.lines, head = state.selection.main.head
+		let found = foldLineAround(state, head, lines.vlineStart(state.doc.lineAt(head).number), n => lines.vlineStart(n))
 		this.cursorFold = {key, line: found}
 		return found
 	}

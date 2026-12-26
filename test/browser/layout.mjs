@@ -1099,6 +1099,28 @@ async function open(query) {
 	await t.page.close()
 }
 
+// The cursor's fold marker, when its fold starts far above (a function
+// returning a long chain of calls; Lezer ends the function early in one
+// of more than ~150).
+{
+	let t = await open("kind=js&lines=100&ext=basic")
+	await t.page.evaluate(() => {
+		let chain = Array.from({length: 120}, (_, i) => `\t\t.replace(/a${i}/g, "b${i}")`).join("\n")
+		view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: `let a = 1\nfunction clean(s) {\n\treturn s\n${chain}\n}\n`}})
+	})
+	await t.page.waitForFunction(() => cmApi.syntaxTree(view.state).length == view.state.doc.length)
+	let r = await t.page.evaluate(() => {
+		let at = n => {
+			view.dispatch({selection: {anchor: view.state.doc.line(n).from + 4}})
+			return view.cursorFoldLine()
+		}
+		return {far: at(110), near: at(5), out: at(1)}
+	})
+	check("fold markers: the function around the cursor, far above it", r.far == 2 && r.near == 2 && r.out == 0,
+		JSON.stringify(r))
+	await t.page.close()
+}
+
 // Fold markers fade in and out ("fade" mode) instead of switching.
 {
 	let t = await open("kind=js&lines=2000&ext=basic")

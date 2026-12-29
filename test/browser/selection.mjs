@@ -608,6 +608,29 @@ check("mouse double click selects an emoji run", s.text == "😀🎉", JSON.stri
 	check("a tap elsewhere moves the hover tooltip", shown == "alpha", JSON.stringify(shown))
 }
 
+// A long press where there's no word places the caret and shows the menu,
+// to paste (Acode#3376: there was no way to in an empty document).
+{
+	await page.evaluate(() => view.dispatch({changes: {from: 0, to: view.state.doc.length}}))
+	await sleep(450)
+	let c = await at(0)
+	for (let [where, x, y] of [["an empty line", c.x + 100, c.y], ["the empty space below it", c.x + 100, c.y + 200]]) {
+		await page.evaluate(() => view.touchSelection.hideMenu())
+		await touch("touchStart", x, y)
+		await sleep(550)
+		check(`long press on ${where}: no menu until released`, !(await menu()).shown)
+		await touch("touchEnd")
+		await frames()
+		let s = await sel(), m = await menu()
+		check(`long press on ${where} shows the menu with Paste`, s.from == s.to && s.mode == "cursor" && m.shown && m.items.includes("Paste") && !m.items.includes("Copy"),
+			JSON.stringify({s, m}))
+		await sleep(450)
+	}
+	await tap(c.x, c.y)
+	await frames()
+	check("a tap hides that menu", !(await menu()).shown)
+}
+
 // Long press on selected text picks it up; dragging moves it.
 {
 	let reset = () => page.evaluate(() => {

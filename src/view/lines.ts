@@ -355,9 +355,11 @@ export class LineModel {
 		if (!ranges.length) return
 		this.head = undefined
 		let doc = this.host.doc
+		// The line ending right before a range too: block widgets at the
+		// start of a line are laid out with the one above.
 		for (let [k, vl] of this.cache)
 			for (let i = 0; i < ranges.length; i += 2)
-				if (vl.from <= ranges[i + 1] && vl.to >= ranges[i]) { this.cache.delete(k); break }
+				if (vl.from <= ranges[i + 1] && vl.to + 1 >= ranges[i]) { this.cache.delete(k); break }
 		let joins = this.host.decos.joins
 		let joinsChanged = joins.length != this.lastJoins.length || joins.some((v, i) => v != this.lastJoins[i])
 		this.lastJoins = joins.slice()
@@ -374,7 +376,8 @@ export class LineModel {
 			for (let i = 0; i < ranges.length; i += 2) {
 				// Joins may start or end anywhere in the range; extend to the
 				// visual lines around it.
-				let a = Math.max(1, this.vlineStart(doc.lineAt(Math.min(ranges[i], doc.length)).number) - 1)
+				let a = this.vlineStart(doc.lineAt(Math.min(ranges[i], doc.length)).number)
+				if (a > 1) a = this.vlineStart(a - 1)
 				let b = Math.min(doc.lines, doc.lineAt(Math.min(ranges[i + 1], doc.length)).number + 1)
 				if (b - a > 400) {
 					map.invalidate(a, b)

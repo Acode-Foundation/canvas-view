@@ -1121,6 +1121,64 @@ async function open(query) {
 	await t.page.close()
 }
 
+// Widgets in deleted text go with it, and those in inserted text show:
+// `RangeSet.compare` reports neither (Acode#3376: deleting a whole big
+// file put thousands of its block widgets above line 1).
+for (let wrap of [0, 1]) {
+	let t = await open(`kind=js&lines=2000&ext=full&wrap=${wrap}`), {page} = t
+	let r = await page.evaluate(async () => {
+		let frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+		let shown = () => [...document.querySelectorAll(".demo-lens")].filter(e => e.style.visibility != "hidden").map(e => e.querySelector("button").textContent)
+		// Points (outside replaced ranges, whose insides aren't laid out)
+		// and the rows above each line.
+		let snap = () => {
+			let covers = view.decos.points.filter(p => p.to > p.from)
+			let points = view.decos.points.filter(p => !covers.some(c => c != p && c.from <= p.from && c.to >= p.to)).map(p => `${p.from}-${p.to}:${p.side}`)
+			let tops = []
+			view.lines.measure(1, view.state.doc.lines, 1)
+			for (let n = 1; n <= view.state.doc.lines; n++) tops.push(Math.round(view.lineTop(n)))
+			return {points, tops}
+		}
+		let first = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] != b[i]) return `${i}: ${a[i]} / ${b[i]}` }
+		let seed = 11, rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+		let wrong = []
+		for (let i = 0; i < 60; i++) {
+			let doc = view.state.doc, line = doc.line(1 + rnd(doc.lines)), end = doc.line(Math.min(doc.lines, line.number + rnd(30)))
+			let fn = `export function added${i}() {\n\treturn "#ff0000"\n}\n`
+			let changes = [
+				{from: line.from, to: end.from},
+				{from: line.from, insert: fn},
+				{from: line.from, to: end.to, insert: fn},
+				{from: line.from + rnd(line.length + 1), to: end.from + rnd(end.length + 1), insert: i % 2 ? "" : "x"}
+			][i % 4]
+			if (changes.to < changes.from) continue
+			view.dispatch({changes})
+			if (i % 5 == 0) await frames()
+			let got = snap()
+			view.decos.reset(view, view.state.doc)
+			view.lines.reset()
+			let want = snap(), diff = first(got.points, want.points) ?? first(got.tops, want.tops)
+			if (diff) wrong.push(`edit ${i}: ${diff}`)
+		}
+		// Pasting a function at the top shows its lens.
+		view.scrollTop = 0
+		view.dispatch({changes: {from: view.state.doc.line(3).from, insert: "export function pasted() {\n}\n"}})
+		await frames()
+		let pasted = shown().includes("▶ Run pasted")
+		// Deleting everything leaves no widget but the header before line 1.
+		view.dispatch({changes: {from: 0, to: view.state.doc.length}})
+		await frames()
+		return {wrong, pasted, left: view.decos.points.length, lenses: document.querySelectorAll(".demo-lens").length,
+			rowsTop: view.rowsTop, lh: view.lineHeight}
+	})
+	let name = `widgets and edits${wrap ? " (wrapping)" : ""}`
+	check(`${name}: same points and rows as laid out afresh`, !r.wrong.length, r.wrong.slice(0, 4).join("; ") + ` (${r.wrong.length})`)
+	check(`${name}: a pasted function shows its block widget`, r.pasted)
+	check(`${name}: deleting the text removes its widgets`, r.left <= 1 && !r.lenses && r.rowsTop < 4 * r.lh, JSON.stringify({...r, wrong: 0}))
+	check(`${name}: no page errors`, !t.errors.length, t.errors.join("; "))
+	await page.close()
+}
+
 // Fold markers fade in and out ("fade" mode) instead of switching.
 {
 	let t = await open("kind=js&lines=2000&ext=basic")

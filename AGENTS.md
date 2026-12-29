@@ -276,7 +276,9 @@ doesn't decode, or lacks the language or has it configured differently
 ### Input, touch, mouse
 
 - **EditContext** where available, mirroring a ±10k-char window around
-  the selection; a hidden **textarea** otherwise. Typed text goes through
+  the selection; a hidden **textarea** otherwise, holding a one-character
+  stand-in for selections over 2000 characters (the browser lays out all
+  of a textarea's text on each change). Typed text goes through
   `EditorView.inputHandler`, keys through CodeMirror's keymap facet.
   The input element follows the cursor but is clamped inside
   `.cm-scroller`, and any native scroll of the scroller is undone: the
@@ -315,6 +317,8 @@ doesn't decode, or lacks the language or has it configured differently
   are drawn and hit-tested (`top`), so it's pass offsets only. Code that
   keeps, moves or restores a position uses the base. `scrollDOM.scrollTop`
   reports the sum, going below 0 like a DOM scroller's on iOS.
+- Auto-scroll at the edges of a selection drag goes by time, not frames,
+  so slow phones scroll as fast.
 - Touch selection mechanics (handles, long press, double/triple tap) are
   the library's; the **menu is the consumer's**, driven by `onMenu`.
 - A **magnifier** (`touchSelection.magnifier`, default on) shows the text

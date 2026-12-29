@@ -92,6 +92,13 @@ const IOS_INNER_REACH = 8
 /// knob whose edge reaches 3pt into the row, whatever the row's height.
 export function iosGrabber(size: number) { return {knob: size * 5 / 6, inset: size * 0.15} }
 const AUTOSCROLL_ZONE = 1.2
+/// Auto-scroll speed in px/ms: per px into the zone, and at most. By
+/// time, not by frame, so it's the same on slow phones and at any
+/// refresh rate; a stall counts for AUTOSCROLL_MAX_DT ms at most, so
+/// the text doesn't jump after one.
+const AUTOSCROLL_SPEED = 0.021
+const AUTOSCROLL_MAX = 2.4
+const AUTOSCROLL_MAX_DT = 100
 
 /// Touch selection mechanics in the style of Acode's Ace touch handler
 /// and native Android editors: tap places the caret (with a teardrop
@@ -116,6 +123,8 @@ export class TouchSelection {
 		/// word; for "text": the dragged range).
 		fixed: number, fixedTo: number} | null = null
 	private autoscrollFrame = 0
+	/// Time of the last auto-scroll step, or null when not scrolling.
+	private autoscrollTime: number | null = null
 	/// Set while dispatching our own selection changes.
 	private own = false
 	/// The center of what the magnifier shows during a drag, in CSS px
@@ -507,24 +516,39 @@ export class TouchSelection {
 		let d = this.drag
 		if (!d) return
 		let {dx, dy} = this.edgeDelta(d.x, d.y, this.host.surface.getBoundingClientRect())
-		if (!dx && !dy) return
-		let step = () => {
+		if (!dx && !dy) {
+			this.autoscrollTime = null
+			return
+		}
+		let speed = (d: number) => Math.sign(d) * Math.min(AUTOSCROLL_MAX, Math.abs(d) * AUTOSCROLL_SPEED)
+		let step = (now: number) => {
 			if (!this.drag) return
+			// The finger's moves restart the steps, not the clock.
+			let dt = this.autoscrollTime == null ? 1000 / 60 : Math.min(AUTOSCROLL_MAX_DT, now - this.autoscrollTime)
+			this.autoscrollTime = now
 			let top = this.host.scrollTop, left = this.host.scrollLeft
-			this.host.scrollTop = top + Math.sign(dy) * Math.min(40, Math.abs(dy) * 0.35)
-			this.host.scrollLeft = left + Math.sign(dx) * Math.min(40, Math.abs(dx) * 0.35)
-			if (this.host.scrollTop == top && this.host.scrollLeft == left) return
+			this.host.scrollTop = top + speed(dy) * dt
+			this.host.scrollLeft = left + speed(dx) * dt
+			if (this.host.scrollTop == top && this.host.scrollLeft == left) {
+				this.autoscrollTime = null
+				return
+			}
 			this.applyDrag()
 			this.autoscrollFrame = requestAnimationFrame(step)
 		}
 		this.autoscrollFrame = requestAnimationFrame(step)
 	}
 
+	private stopAutoscroll() {
+		cancelAnimationFrame(this.autoscrollFrame)
+		this.autoscrollTime = null
+	}
+
 	gestureEnd(_x: number, _y: number, cancelled = false) {
 		let d = this.drag
 		this.drag = null
 		this.endMagnifier()
-		cancelAnimationFrame(this.autoscrollFrame)
+		this.stopAutoscroll()
 		if (!d) return
 		if (d.kind == "lift") {
 			// Cancelled: iOS lifted it (the drop dispatches the rest).
@@ -614,6 +638,7 @@ export class TouchSelection {
 		if (this.drag?.kind == "text") this.host.setDropPos(null)
 		this.drag = null
 		this.endMagnifier()
+		this.stopAutoscroll()
 		this.lastTap = {time: 0, pos: -1, count: 0}
 		if (this.mode != "none") this.setMode("none")
 		this.hideMenu()
@@ -622,7 +647,7 @@ export class TouchSelection {
 	destroy() {
 		if (this.drag?.kind == "text") this.host.setDropPos(null)
 		if (this.cursorTimer != null) clearTimeout(this.cursorTimer)
-		cancelAnimationFrame(this.autoscrollFrame)
+		this.stopAutoscroll()
 	}
 }
 

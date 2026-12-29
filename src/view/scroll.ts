@@ -57,6 +57,8 @@ interface Axis {
 	start: number
 	distance: number
 	duration: number
+	/// The velocity it started with (px/s).
+	velocity: number
 	/// When it started (ms).
 	time: number
 }
@@ -108,21 +110,27 @@ const LIFT_SLOP = 24
 /// Repeated flicks add up, like Android's scroller flywheel and Chrome's
 /// own touch scrolling (FlingBooster). A touch stops a fling at once
 /// (Android's ScrollView and RecyclerView abort it on ACTION_DOWN), but
-/// the fling is remembered: flicking on in its direction adds its
-/// velocity to the new one. The finger has to keep pushing that way,
-/// checked every FLYWHEEL_CHECK ms of its samples (AbsListView's
-/// FLYWHEEL_TIMEOUT): slower than MIN_FLING, against it, or held still
-/// (the velocity of samples over 100ms apart is 0) forgets the fling.
+/// the fling is remembered: flicking on in its direction adds the
+/// velocity it started with to the new one, as Chrome does. (Adding what
+/// was left of it, like OverScroller, made repeated flicks level off
+/// where a DOM editor's keep getting faster: Acode#3230.) The finger has
+/// to keep pushing that way, checked every FLYWHEEL_CHECK ms of its
+/// samples (AbsListView's FLYWHEEL_TIMEOUT): slower than MIN_FLING,
+/// against it, or held still (the velocity of samples over 100ms apart
+/// is 0) forgets the fling.
 /// Without it every flick started from rest. (The fling used to keep
 /// running for those 40ms, checked by a timer, but Blink holds timers
 /// back for ~100ms after a touchstart, so a tap stopped it ~100ms and
 /// ~400px late: Acode#3076.)
 const FLYWHEEL_CHECK = 40
-/// Both the fling and the new flick must be this fast (CSS px/s) to add
-/// up (Chrome's kMinBoostFlingSpeed).
+/// Both the fling, when the finger lands, and the new flick must be this
+/// fast (CSS px/s) to add up (Chrome's kMinBoostFlingSpeed).
 const MIN_BOOST = 350
 /// Accumulated flings are capped at this multiple of MAX_FLING.
 const MAX_BOOST = 3
+/// How much one axis must dominate the start of a drag to lock it to
+/// that axis (Chrome's kMinSnapRatio).
+const LOCK_RATIO = 1.25
 
 /// Owns scrolling: the editor never uses native overflow scrolling,
 /// so the content is always drawn for the exact position shown and a
@@ -256,7 +264,8 @@ export class ScrollController {
 		if (!this.claimed) this.bounceX = this.bounceY = null
 		if (wasFlinging && !this.flinging) this.endScroll()
 		if (wasFlinging && !this.claimed) {
-			this.flywheel = stopped
+			let fast = (f: Axis | null) => f && Math.abs(axisVelocity(f, e.timeStamp - f.time)) >= MIN_BOOST ? f : null
+			this.flywheel = {y: fast(stopped.y), x: fast(stopped.x)}
 			this.flywheelAt = e.timeStamp
 		}
 		if (this.claimed) return
@@ -316,14 +325,16 @@ export class ScrollController {
 			this.dragging = true
 			this.clearLongPress()
 			this.startScroll()
-			let canX = this.host.maxScrollLeft > 0
-			// Lock to the dominant axis unless the gesture is clearly diagonal.
-			if (!canX || Math.abs(dy) > Math.abs(dx) * 1.6) this.lockY = true
-			else if (Math.abs(dx) > Math.abs(dy) * 1.6) this.lockX = true
-			// Start moving from the slop boundary so there is no jump.
-			this.lastX = x
-			this.lastY = y
-			return
+			// Lock to the dominant axis unless the gesture is clearly
+			// diagonal, also when only the other one scrolls: a sideways
+			// swipe over wrapped lines isn't a vertical scroll.
+			if (Math.abs(dy) > Math.abs(dx) * LOCK_RATIO) this.lockY = true
+			else if (Math.abs(dx) > Math.abs(dy) * LOCK_RATIO) this.lockX = true
+			// Start moving from the slop boundary so there is no jump, and
+			// the rest of a fast flick's first sample isn't lost.
+			let slop = this.slop / Math.hypot(dx, dy)
+			this.lastX = this.startX + dx * slop
+			this.lastY = this.startY + dy * slop
 		}
 		let dx = x - this.lastX, dy = y - this.lastY
 		this.lastX = x
@@ -379,15 +390,13 @@ export class ScrollController {
 		let vy = this.lockX ? 0 : clamp(this.vy.velocity(now) * speed, MAX_FLING * speed)
 		let vx = this.lockY ? 0 : clamp(this.vx.velocity(now) * speed, MAX_FLING * speed)
 		// Flicking on in the direction of the fling the touch stopped adds
-		// that fling's velocity (where it would be now) to the new one.
+		// that fling's starting velocity to the new one.
 		this.checkFlywheel(now)
 		let w = this.flywheel
 		if (w) {
 			let boost = (f: Axis | null, v: number) => {
-				if (!f || Math.abs(v) < MIN_BOOST || now - f.time >= f.duration) return v
-				let cur = axisVelocity(f, now - f.time)
-				if (Math.abs(cur) < MIN_BOOST || Math.sign(cur) != Math.sign(v)) return v
-				return clamp(v + cur, MAX_FLING * MAX_BOOST * speed)
+				if (!f || Math.abs(v) < MIN_BOOST || Math.sign(f.velocity) != Math.sign(v)) return v
+				return clamp(v + f.velocity, MAX_FLING * MAX_BOOST * speed)
 			}
 			vy = boost(w.y, vy)
 			vx = boost(w.x, vx)
@@ -429,7 +438,7 @@ export class ScrollController {
 	private axis(v: number, start: number, time: number): Axis | null {
 		if (Math.abs(v) < MIN_FLING) return null
 		let f = computeFling(v, this.host.dpr)
-		return f.duration > 0 ? {start, distance: f.distance, duration: f.duration, time} : null
+		return f.duration > 0 ? {start, distance: f.distance, duration: f.duration, velocity: v, time} : null
 	}
 
 	/// Flicks that added up can be faster than any single one: they

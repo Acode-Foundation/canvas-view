@@ -42,13 +42,13 @@ function check(name, ok, detail = "") {
 	console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok ? "" : "  " + detail}`)
 }
 
-async function open(kind, lines) {
+async function open(kind, lines, query = "") {
 	let page = await browser.newPage()
 	await page.emulate({
 		viewport: {width: 412, height: 860, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true},
 		userAgent: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0 Mobile Safari/537.36"
 	})
-	await page.goto(`http://localhost:${port}/index.html?kind=${kind}&lines=${lines}&backend=${backend}&bare=1`)
+	await page.goto(`http://localhost:${port}/index.html?kind=${kind}&lines=${lines}&backend=${backend}&bare=1${query}`)
 	await page.waitForFunction("window.ready === true")
 	await sleep(300)
 	let cdp = await page.createCDPSession()
@@ -284,6 +284,38 @@ async function open(kind, lines) {
 	let sel = await t.page.evaluate(() => view.state.selection.main)
 	let expectFrom = await t.posOf(1, "Section"), expectTo = await t.posOf(2, "fetchJSON")
 	check("mouse drag selects range", sel.from == expectFrom && sel.to == expectTo, `${sel.from}-${sel.to} vs ${expectFrom}-${expectTo}`)
+	await t.page.close()
+}
+
+// ---- Touch drags: direction and distance -------------------------------------
+{
+	let t = await open("js", 2000, "&wrap=1")
+	/// A 200px drag held still at its end, so no fling follows.
+	let drag = async (x1, y1, x2, y2, steps) => {
+		await t.page.evaluate(() => { view.scrollTop = 5000; view.scrollLeft = 0 })
+		await t.frames()
+		let send = (type, x, y) => t.cdp.send("Input.dispatchTouchEvent", {type, touchPoints: type == "touchEnd" ? [] : [{x, y, id: 1}]})
+		await send("touchStart", x1, y1)
+		for (let i = 1; i <= steps; i++) {
+			await sleep(8)
+			await send("touchMove", x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+		}
+		await sleep(150)
+		await send("touchEnd")
+		await t.frames()
+		return t.page.evaluate(() => ({top: view.scrollTop - 5000, left: view.scrollLeft}))
+	}
+	let sideways = await drag(300, 600, 100, 550, 10)
+	check("a sideways swipe doesn't scroll wrapped lines", sideways.top == 0 && sideways.left == 0, JSON.stringify(sideways))
+	for (let steps of [5, 20]) {
+		let d = await drag(200, 600, 200, 400, steps)
+		check(`a 200px drag in ${steps} steps loses only the touch slop`, Math.abs(d.top - 192) < 1, JSON.stringify(d))
+	}
+	await t.page.close()
+
+	t = await open("longline", 2000)
+	let steep = await drag(300, 600, 174, 420, 10)
+	check("a drag 35 degrees off vertical doesn't scroll sideways", steep.top > 100 && steep.left == 0, JSON.stringify(steep))
 	await t.page.close()
 }
 

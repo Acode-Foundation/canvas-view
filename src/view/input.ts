@@ -304,7 +304,9 @@ class EditContextInput implements TextInput {
 	private context: any
 	private from = 0
 	private to = 0
-	private pending: {from: number, to: number, insert: Text} | null = null
+	/// `windowFrom`: for a change reaching past the window (typing over a
+	/// longer selection), where the window starts once it's applied.
+	private pending: {from: number, to: number, insert: Text, windowFrom: number | null} | null = null
 	private composition: {contextBase: number, editorBase: number, drifted: boolean} | null = null
 	private composingFlag = false
 	private detach: () => void
@@ -330,15 +332,24 @@ class EditContextInput implements TextInput {
 			if (!this.composingFlag) host.flushTreeSync()
 			let state = host.state, main = state.selection.main
 			let from = this.toEditor(e.updateRangeStart), to = this.toEditor(e.updateRangeEnd)
+			let text: string = e.text
+			// The context's length after the update.
+			let newLen = this.to - this.from + text.length - (to - from)
+			// The window may hold only the head's end of the selection:
+			// replacing that replaces all of it. When the anchor is before
+			// the window, what the window holds then follows the anchor.
+			let windowFrom: number | null = null
+			if (from == this.from && main.anchor < this.from) windowFrom = from = main.anchor
+			else if (to == this.to && main.anchor > this.to) {
+				to = main.anchor
+				windowFrom = this.from
+			}
 			if (this.composingFlag && !this.composition)
 				this.composition = {contextBase: e.updateRangeStart, editorBase: from, drifted: false}
-			if (from == this.from && main.anchor < this.from) from = main.anchor
-			else if (to == this.to && main.anchor > this.to) to = main.anchor
-			let text: string = e.text
 			let deletes = to - from > text.length
 			let diff = findDiff(state.sliceDoc(from, to), text, (deletes ? main.from : main.to) - from, deletes ? "end" : null)
-			let newLen = this.to - this.from + (diff ? text.length - (to - from) : 0)
-			let selection = {anchor: this.toEditor(e.selectionStart, newLen), head: this.toEditor(e.selectionEnd, newLen)}
+			let shift = windowFrom == null ? 0 : windowFrom - this.from
+			let selection = {anchor: this.toEditor(e.selectionStart, newLen) + shift, head: this.toEditor(e.selectionEnd, newLen) + shift}
 			if (!diff) {
 				// Empty change: just a selection update.
 				let sel = state.selection.main
@@ -346,7 +357,7 @@ class EditContextInput implements TextInput {
 					host.dispatch({selection: EditorSelection.single(selection.anchor, selection.head), userEvent: "select"})
 				return
 			}
-			let change = {from: diff.from + from, to: diff.toA + from, insert: TextClass.of(text.slice(diff.from, diff.toB).split("\n"))}
+			let change = {from: diff.from + from, to: diff.toA + from, insert: TextClass.of(text.slice(diff.from, diff.toB).split("\n")), windowFrom}
 			this.pending = change
 			applyInput(host, host, change.from, change.to, change.insert.toString(), selection, this.composingFlag)
 			// If the transaction didn't consume our change, put the
@@ -379,7 +390,7 @@ class EditContextInput implements TextInput {
 			host.setComposition(null)
 			let c = this.composition
 			this.composition = null
-			if (c?.drifted) this.reset(host.state)
+			if (c?.drifted || !this.rangeIsValid(host.state)) this.reset(host.state)
 		}
 		for (let type in this.handlers) context.addEventListener(type, this.handlers[type])
 		this.detach = attachCommon(host, host, el, () => this.composingFlag)
@@ -404,10 +415,10 @@ class EditContextInput implements TextInput {
 			// context until the composition ends.
 			c.drifted = true
 			if (changes) c.editorBase = changes.mapPos(c.editorBase)
-		} else if (changes && !changes.empty && (!this.applyEdits(changes, state) || !this.rangeIsValid(state))) {
+		} else if (changes && !changes.empty && (!this.applyEdits(changes, state) || !this.rangeIsValid(state) && !this.composingInside(state))) {
 			this.pending = null
 			this.reset(state)
-		} else if (!this.rangeIsValid(state)) {
+		} else if (!this.rangeIsValid(state) && !this.composingInside(state)) {
 			this.reset(state)
 		} else {
 			if (this.pending) this.revertPending(state)
@@ -425,9 +436,18 @@ class EditContextInput implements TextInput {
 			if (pending && toA >= pending.to) {
 				if (pending.from == fromA && pending.to == toA && pending.insert.eq(insert)) {
 					// The context already holds this change.
+					if (pending.windowFrom == null) {
+						this.to += dLen
+					} else {
+						this.from = pending.windowFrom + off
+						this.to = this.from + this.context.text.length
+					}
 					pending = this.pending = null
 					off += dLen
-					this.to += dLen
+					return
+				}
+				if (pending.windowFrom != null) {
+					abort = true
 					return
 				}
 				pending = null
@@ -475,6 +495,10 @@ class EditContextInput implements TextInput {
 		let p = this.pending
 		if (!p) return
 		this.pending = null
+		if (p.windowFrom != null) {
+			this.reset(state)
+			return
+		}
 		this.context.updateText(this.toContext(p.from), this.toContext(p.from + p.insert.length), state.doc.sliceString(p.from, p.to))
 	}
 
@@ -490,6 +514,14 @@ class EditContextInput implements TextInput {
 		return !(this.from > 0 && head - this.from < MIN_MARGIN ||
 			this.to < state.doc.length && this.to - head < MIN_MARGIN ||
 			this.to - this.from > MARGIN * 3)
+	}
+
+	/// A composition with the cursor near the window's edge (it replaced a
+	/// selection reaching past the window): moving the window would abort
+	/// it, so that waits for its end.
+	private composingInside(state: EditorState) {
+		let {head} = state.selection.main
+		return this.composingFlag && head >= this.from && head <= this.to
 	}
 
 	private toEditor(contextPos: number, clipLen = this.to - this.from) {
@@ -524,10 +556,22 @@ class EditContextInput implements TextInput {
 	}
 }
 
+/// Selections longer than this (in characters) aren't put in the
+/// textarea. Chromium lays all of its text out again on each change, so
+/// with the whole selection in it every step of a selection drag cost
+/// more as the selection grew (Acode#3376).
+const MAX_SELECTED = 2000
+/// What the textarea holds, selected, instead of such a selection: a
+/// character no keyboard types, and the same in upper and lower case
+/// (keyboards can change the case of the selected text). Not empty, so
+/// that it can be copied, cut, deleted and typed over.
+const STAND_IN = "\ufffc"
+
 /// Fallback for WebViews without EditContext: a hidden textarea that
-/// holds the lines around the selection. Its content is diffed on every
-/// `input` event (including during IME compositions, so composed text
-/// shows immediately) and resynced after outside changes.
+/// holds the lines around the selection (or `STAND_IN` for a long one).
+/// Its content is diffed on every `input` event (including during IME
+/// compositions, so composed text shows immediately) and resynced after
+/// outside changes.
 ///
 /// With `mirror` (iOS), while the cursor is on screen, the textarea
 /// holds the visible lines around it, laid out over the drawn text
@@ -541,6 +585,8 @@ class TextareaInput implements TextInput {
 	readonly element: HTMLTextAreaElement
 	private from = 0
 	private value = ""
+	/// The selection `STAND_IN` is in the textarea for, if it is.
+	private standIn: {from: number, to: number} | null = null
 	private composingFlag = false
 	private detach: () => void
 	private applying = false
@@ -578,7 +624,11 @@ class TextareaInput implements TextInput {
 		// one stays out of the way.
 		let layout = this.mirrors && this.hasFocus() ? this.host.inputLayout() : null
 		let from: number, to: number
-		if (layout) {
+		this.standIn = !layout && main.to - main.from > MAX_SELECTED ? {from: main.from, to: main.to} : null
+		if (this.standIn) {
+			from = main.from
+			to = main.to
+		} else if (layout) {
 			from = doc.line(layout.from).from
 			to = doc.line(layout.to).to
 		} else {
@@ -591,17 +641,30 @@ class TextareaInput implements TextInput {
 			}
 		}
 		this.from = from
-		this.value = doc.sliceString(from, to)
+		this.value = this.standIn ? STAND_IN : doc.sliceString(from, to)
 		let el = this.element
 		if (el.value != this.value) el.value = this.value
 		// Unchanged selections aren't set again: iOS's keyboard trackpad
 		// is moving it.
 		let dir: "backward" | "forward" = main.head < main.anchor ? "backward" : "forward"
-		if (el.selectionStart != main.from - from || el.selectionEnd != main.to - from ||
+		let start = this.toElement(main.from), end = this.toElement(main.to)
+		if (el.selectionStart != start || el.selectionEnd != end ||
 			el.selectionDirection != "none" && el.selectionDirection != dir)
-			el.setSelectionRange(main.from - from, main.to - from, dir)
+			el.setSelectionRange(start, end, dir)
 		if (layout) this.mirror(layout)
 		else this.position()
+	}
+
+	/// The document position of an offset in the textarea, and back (for
+	/// the ends of the selection). A stand-in's ends are the selection's.
+	private toDoc(offset: number) {
+		let s = this.standIn
+		return s ? (offset > 0 ? s.to : s.from) : this.from + offset
+	}
+
+	private toElement(pos: number) {
+		let s = this.standIn
+		return s ? (pos > s.from ? 1 : 0) : pos - this.from
 	}
 
 	private position() {
@@ -652,17 +715,30 @@ class TextareaInput implements TextInput {
 		if (next == prev) return
 		// Prefer a change at the cursor when the diff is ambiguous (typing
 		// ")" before ")" must be an insertion before it).
-		let main = this.host.state.selection.main, base = this.from
+		let state = this.host.state, main = state.selection.main, base = this.from
 		let deletes = next.length < prev.length
-		let diff = findDiff(prev, next, (deletes ? main.from : main.to) - base, deletes ? "end" : null)
+		let diff = findDiff(prev, next, this.toElement(deletes ? main.from : main.to), deletes ? "end" : null)
 		this.value = next
 		if (!diff) return
+		let from = this.toDoc(diff.from), to = this.toDoc(diff.toA), insert = next.slice(diff.from, diff.toB)
+		let standIn = this.standIn, kept = standIn ? next.indexOf(STAND_IN) : -1
+		// Text put around the stand-in (a keyboard quoting the selection)
+		// goes around the text it stands for.
+		if (standIn && insert.includes(STAND_IN))
+			insert = insert.split(STAND_IN).join(state.sliceDoc(standIn.from, standIn.to))
+		let selected = (offset: number) =>
+			base + offset + (standIn && kept >= 0 && offset > kept ? standIn.to - standIn.from - 1 : 0)
+		// From here on the textarea holds what replaced the selection, if
+		// anything did: ordinary text at `base` (a composition goes on in it).
+		this.standIn = null
 		this.applying = true
-		applyInput(this.host, this.host, base + diff.from, base + diff.toA, next.slice(diff.from, diff.toB),
-			{anchor: base + el.selectionStart, head: base + el.selectionEnd}, this.composingFlag)
+		applyInput(this.host, this.host, from, to, insert,
+			{anchor: selected(el.selectionStart), head: selected(el.selectionEnd)}, this.composingFlag)
 		this.applying = false
 		// If the editor changed something else (filters, handlers), resync.
-		if (!this.composingFlag && this.host.state.doc.sliceString(this.from, this.from + this.value.length) != this.value)
+		// After a stand-in, also to bring in the text around the cursor.
+		if (kept >= 0 || !this.composingFlag &&
+			(standIn || this.host.state.doc.sliceString(this.from, this.from + this.value.length) != this.value))
 			this.sync(this.host.state)
 	}
 
@@ -677,7 +753,7 @@ class TextareaInput implements TextInput {
 		if (!this.hasFocus() || this.composingFlag || this.applying) return
 		if (this.mirrors && this.selectionLeft()) return
 		let el = this.element, state = this.host.state, main = state.selection.main
-		let start = this.from + el.selectionStart, end = this.from + el.selectionEnd
+		let start = this.toDoc(el.selectionStart), end = this.toDoc(el.selectionEnd)
 		// iOS reports no direction ("none"): a range keeping the main
 		// selection's anchor at its end was extended backward (the
 		// keyboard trackpad's second finger).
@@ -720,7 +796,7 @@ class TextareaInput implements TextInput {
 		}
 		// Back into the element (also when nothing moved).
 		let {from, to} = this.host.state.selection.main
-		if (this.hasFocus()) el.setSelectionRange(from - this.from, to - this.from)
+		if (this.hasFocus()) el.setSelectionRange(this.toElement(from), this.toElement(to))
 		return true
 	}
 

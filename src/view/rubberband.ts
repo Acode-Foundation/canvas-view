@@ -13,6 +13,12 @@ const OMEGA = 10.9
 /// Releasing past an edge pulls the content back at once, by this many
 /// px/s per px past it, on top of the finger's velocity.
 const RELEASE_PULL = 9
+/// The furthest a bounce throws the content, as a share of the view's
+/// size. Only small views (or very fast flings) get there. Without it
+/// a fling overshot by more than a small view's whole size, where no
+/// drag can hold it (`rubberBand` never passes the size): caught
+/// there, the text snapped back and then stuck.
+const MAX_BOUNCE = 0.5
 /// Closer to the edge than this (CSS px) is at rest.
 const AT_REST = 0.15
 
@@ -37,9 +43,15 @@ export class Bounce {
 
 	/// `offset` is the distance past the edge at `time` (ms): 0 for a
 	/// fling arriving there. `velocity` is the content's (px/s), or the
-	/// finger's when it let go past the edge.
-	constructor(readonly offset: number, velocity: number, readonly time: number) {
-		this.slope = velocity + (OMEGA - RELEASE_PULL) * offset
+	/// finger's when it let go past the edge. `size` is the view's.
+	constructor(readonly offset: number, velocity: number, readonly time: number, size: number) {
+		let slope = velocity + (OMEGA - RELEASE_PULL) * offset
+		// `at` never exceeds |offset| + |slope| / (OMEGA * e). A finger
+		// may have pulled further than the limit already: from there it
+		// only comes back.
+		let out = Math.sign(offset || slope)
+		let max = Math.max(0, size * MAX_BOUNCE - Math.abs(offset)) * OMEGA * Math.E
+		this.slope = slope * out > max ? max * out : slope
 	}
 
 	/// Distance past the edge at `now`.

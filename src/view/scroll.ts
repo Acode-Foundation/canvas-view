@@ -410,8 +410,8 @@ export class ScrollController {
 	/// springs back instead, starting with that velocity.
 	fling(vx: number, vy: number, now = performance.now()) {
 		let host = this.host
-		this.bounceY = host.overscrollTop ? this.bounce(host.overscrollTop, vy, now) : null
-		this.bounceX = host.overscrollLeft ? this.bounce(host.overscrollLeft, vx, now) : null
+		this.bounceY = host.overscrollTop ? this.bounce(host.overscrollTop, vy, now, host.height) : null
+		this.bounceX = host.overscrollLeft ? this.bounce(host.overscrollLeft, vx, now, host.width) : null
 		this.flingY = this.bounceY ? null : this.axis(vy, host.scrollTop, now)
 		this.flingX = this.bounceX ? null : this.axis(vx, host.scrollLeft, now)
 		if (this.flinging) {
@@ -428,8 +428,8 @@ export class ScrollController {
 
 	/// Flicks that added up can be faster than any single one: they
 	/// don't throw the content further past an edge.
-	private bounce(offset: number, v: number, time: number) {
-		return new Bounce(offset, Math.max(-MAX_FLING, Math.min(MAX_FLING, v)), time)
+	private bounce(offset: number, v: number, time: number, size: number) {
+		return new Bounce(offset, Math.max(-MAX_FLING, Math.min(MAX_FLING, v)), time, size)
 	}
 
 	/// Advance momentum to the frame time. Returns true while animating.
@@ -460,14 +460,14 @@ export class ScrollController {
 			// Only the edge it moves toward ends it: a fling starting at the
 			// top is at 0 on its first frame.
 			let edge = f.distance < 0 ? top <= 0 : top >= max
-			if (edge && max > 0 && host.rubberBand) this.bounceY = this.hitEdge(f, f.distance < 0 ? 0 : max)
+			if (edge && max > 0 && host.rubberBand) this.bounceY = this.hitEdge(f, f.distance < 0 ? 0 : max, host.height)
 			if (edge || now - f.time >= f.duration) this.flingY = null
 		}
 		if (this.flingX) {
 			let f = this.flingX, max = host.maxScrollLeft, left = axisPos(f, now - f.time)
 			host.scrollLeft = left
 			let edge = f.distance < 0 ? left <= 0 : left >= max
-			if (edge && max > 0 && host.rubberBand) this.bounceX = this.hitEdge(f, f.distance < 0 ? 0 : max)
+			if (edge && max > 0 && host.rubberBand) this.bounceX = this.hitEdge(f, f.distance < 0 ? 0 : max, host.width)
 			if (edge || now - f.time >= f.duration) this.flingX = null
 		}
 		if (this.bounceY) {
@@ -486,9 +486,9 @@ export class ScrollController {
 
 	/// The bounce of a fling reaching `edge`: from when it got there (not
 	/// from the frame that noticed), with the velocity it had.
-	private hitEdge(f: Axis, edge: number) {
+	private hitEdge(f: Axis, edge: number, size: number) {
 		let t = edgeTime(f, edge)
-		return this.bounce(0, axisVelocity(f, t), f.time + t)
+		return this.bounce(0, axisVelocity(f, t), f.time + t, size)
 	}
 
 	/// The current wheel gesture (events less than WHEEL_GAP apart,

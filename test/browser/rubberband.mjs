@@ -233,6 +233,40 @@ async function others() {
 	check("off by default outside iOS", o.top === 0, JSON.stringify(o))
 	await other.page.close()
 
+	// A fast fling in a small editor used to overshoot by more than its
+	// height, which no drag can: caught there, the text snapped back.
+	const small = await open("kind=js&lines=400&rubberBand=1")
+	await small.page.evaluate(() => { document.getElementById("editor").style.flex = "0 0 100px" })
+	await small.page.waitForFunction("Math.abs(view.height - 100) < 1")
+	let y = await small.page.evaluate(() => view.scrollDOM.getBoundingClientRect().top + 20)
+	await small.page.evaluate(() => new Promise(resolve => {
+		view.scrollTop = 100
+		view.fling(0, -8000)
+		// The top of the bounce.
+		let last = 0, f = () => {
+			let top = view.scrollDOM.scrollTop
+			if (top < 0 && top > last) return resolve()
+			last = top
+			requestAnimationFrame(f)
+		}
+		requestAnimationFrame(f)
+	}))
+	await small.down(200, y)
+	await small.frames()
+	let caught = await small.state()
+	await small.move(200, y, 200, y + 10, 1)
+	await small.move(200, y + 10, 200, y + 12, 1)
+	await small.frames()
+	let dragged = await small.state()
+	check("small editor: a caught bounce doesn't jump", caught.top < -20 && Math.abs(dragged.top - caught.top) < 2, JSON.stringify({caught: caught.top, dragged: dragged.top}))
+	await small.move(200, y + 12, 200, y - 48)
+	await small.frames()
+	let back = await small.state()
+	check("and follows the finger back", back.top - dragged.top > 8, JSON.stringify({dragged: dragged.top, back: back.top}))
+	await small.up()
+	await small.settle()
+	await small.page.close()
+
 	const page = await browser.newPage()
 	await page.setUserAgent({userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"})
 	await page.goto(`${server.url}/index.html?kind=js&lines=400&backend=${backend}&bare=1`)

@@ -2,7 +2,11 @@
 // edges, bounces after releases and flings, and what they leave alone.
 // Forced on, since the browser here isn't iOS's.
 //
-//   node test/browser/rubberband.mjs [--backend=webgl2|webgpu]
+//   node test/browser/rubberband.mjs [--backend=webgl2|webgpu] [--stall=100]
+//
+// `--stall` makes every frame take that long (ms). What has to happen
+// during a bounce (a few tens of ms) is tested with the scroller's clock
+// controlled, so that slow frames can't miss it.
 
 import {launch, parseArgs, phonePage, serveDemo, sleep} from "../../bench/harness.mjs"
 
@@ -25,11 +29,60 @@ async function open(query) {
 	await page.waitForFunction("window.ready === true")
 	await sleep(200)
 	const cdp = await page.createCDPSession()
+	// While `clock` is set, momentum stands still at that time, whatever
+	// frames are drawn, and only `tick` moves it on.
+	await page.evaluate(() => {
+		let s = view.scroller, step = s.step
+		window.clock = null
+		s.step = now => step.call(s, clock ?? now)
+		window.freeze = () => { clock = performance.now() }
+		window.tick = ms => {
+			clock += ms
+			s.step(clock)
+			return view.scrollDOM.scrollTop
+		}
+		// To the end, in 60Hz frames; the positions on the way.
+		window.finish = () => {
+			let path = []
+			while (view.scrolling && path.length < 600) path.push(tick(1000 / 60))
+			clock = null
+			return path
+		}
+		window.flingTo = (v, until) => {
+			s.fling(0, v, clock)
+			for (let i = 0, last = 0; i < 600; i++) {
+				let top = tick(4)
+				if (until(top, last)) return
+				last = top
+			}
+			throw new Error("the fling never got there")
+		}
+		// An input event at the clock's time.
+		window.input = event => {
+			Object.defineProperty(event, "timeStamp", {value: clock})
+			let dom = view.scrollDOM, capture = dom.setPointerCapture
+			// There's no real pointer to capture.
+			dom.setPointerCapture = () => {}
+			dom.dispatchEvent(event)
+			dom.setPointerCapture = capture
+		}
+		window.finger = (type, y) => input(new PointerEvent(type, {pointerId: 7, pointerType: "touch", clientX: 200, clientY: y, bubbles: true, cancelable: true}))
+	})
+	if (args.stall) await page.evaluate(ms => {
+		let f = () => {
+			for (let end = performance.now() + ms; performance.now() < end;);
+			requestAnimationFrame(f)
+		}
+		requestAnimationFrame(f)
+	}, +args.stall)
 	const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", {type, touchPoints: type == "touchEnd" ? [] : [{x, y, id: 1}]})
 	const t = {
 		page, touch,
 		frames: () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))),
 		down: (x, y) => touch("touchStart", x, y),
+		// Down and past the slop at once: a wait between them could
+		// become a long press.
+		start: (x, y, x2, y2) => Promise.all([touch("touchStart", x, y), touch("touchMove", x2, y2)]),
 		up: () => touch("touchEnd"),
 		async move(x1, y1, x2, y2, steps = 10, delay = 0) {
 			for (let i = 1; i <= steps; i++) {
@@ -42,14 +95,6 @@ async function open(query) {
 			max: view.maxScrollTop, maxLeft: view.maxScrollLeft, height: view.height, scrolling: view.scrolling,
 			line1: view.coordsAtPos(0)?.top, head: view.state.selection.main.head
 		})),
-		// Every drawn position until it settles.
-		record: () => page.evaluate(() => {
-			window.rec = []
-			window.recording = true
-			let f = () => { rec.push(view.scrollDOM.scrollTop); if (recording) requestAnimationFrame(f) }
-			requestAnimationFrame(f)
-		}),
-		recorded: () => page.evaluate(() => { recording = false; return rec }),
 		settle: () => page.waitForFunction("!view.scrolling", {timeout: 8000}),
 		// Rows (device px) of the text area with anything but background, from the top.
 		firstInk: () => page.evaluate(() => new Promise(resolve => {
@@ -78,8 +123,7 @@ async function vertical() {
 	let rest = await t.state(), ink = await t.firstInk()
 
 	await t.page.evaluate(() => { view.recordStats = true })
-	await t.down(200, 250)
-	await t.move(200, 250, 200, 260, 1)
+	await t.start(200, 250, 200, 260)
 	await t.page.evaluate(() => { view.stats.length = 0 })
 	await t.move(200, 260, 200, 460)
 	await t.frames()
@@ -93,10 +137,10 @@ async function vertical() {
 	check("pulling rebuilds and uploads nothing", work.length > 0 && work.every(([rebuilt, texels]) => !rebuilt && !texels), JSON.stringify(work))
 
 	await sleep(120)
-	await t.record()
+	await t.page.evaluate(() => freeze())
 	await t.up()
-	await t.settle()
-	let path = await t.recorded(), end = await t.state()
+	await t.frames()
+	let path = await t.page.evaluate(() => finish()), end = await t.state()
 	check("let go, it settles at the top", end.top === 0 && end.base === 0, JSON.stringify(end))
 	check("without swinging past it, over many frames", path.every((v, i) => v <= 0 && (!i || v >= path[i - 1] - 0.01)) &&
 		new Set(path.filter(v => v < 0)).size > 8, JSON.stringify(path.map(v => +v.toFixed(1))))
@@ -105,8 +149,7 @@ async function vertical() {
 	// The other end.
 	await t.page.evaluate(() => { view.scrollTop = 1e9 })
 	await t.frames()
-	await t.down(200, 600)
-	await t.move(200, 600, 200, 590, 1)
+	await t.start(200, 600, 200, 590)
 	await t.move(200, 590, 200, 390)
 	await t.frames()
 	let bottom = await t.state()
@@ -123,11 +166,11 @@ async function vertical() {
 	// Flings into both edges.
 	for (let [name, from, v] of [["top", 300, -4000], ["bottom", -300, 4000]]) {
 		await t.page.evaluate(from => { view.scrollTop = from < 0 ? view.maxScrollTop + from : from }, from)
-		await t.frames()
-		await t.record()
-		await t.page.evaluate(v => view.fling(0, v), v)
-		await t.settle()
-		let path = await t.recorded(), s = await t.state()
+		let path = await t.page.evaluate(v => {
+			freeze()
+			view.scroller.fling(0, v, clock)
+			return finish()
+		}, v), s = await t.state()
 		let over = name == "top" ? -Math.min(...path) : Math.max(...path) - s.max
 		check(`a fling reaching the ${name} overshoots`, over > 60 && over < 135, `${over}`)
 		check(`and comes back to the ${name}`, s.top == (name == "top" ? 0 : s.max) && s.top == s.base, JSON.stringify(s))
@@ -135,14 +178,16 @@ async function vertical() {
 
 	// Catching a bounce holds it; letting go finishes it and is no tap.
 	let headBefore = (await t.state()).head
-	await t.page.evaluate(() => { view.scrollTop = 100 })
-	await t.page.evaluate(() => new Promise(resolve => {
-		view.fling(0, -4000)
-		let f = () => view.scrollDOM.scrollTop < -40 ? resolve() : requestAnimationFrame(f)
-		requestAnimationFrame(f)
-	}))
+	let bounce = () => t.page.evaluate(() => {
+		freeze()
+		view.scrollTop = 100
+		flingTo(-4000, top => top < -40)
+	})
+	let thaw = () => t.page.evaluate(() => { clock = null })
+	await bounce()
 	await t.down(200, 400)
 	await t.frames()
+	await thaw()
 	let caught = await t.state()
 	await sleep(100)
 	let still = await t.state()
@@ -156,77 +201,74 @@ async function vertical() {
 	await t.up()
 	await t.settle()
 	check("then it settles", (await t.state()).top === 0)
-	await t.page.evaluate(() => new Promise(resolve => {
-		view.fling(0, -4000)
-		let f = () => view.scrollDOM.scrollTop < -40 ? resolve() : requestAnimationFrame(f)
-		requestAnimationFrame(f)
-	}))
+	await bounce()
 	await t.down(200, 400)
 	await t.up()
+	await t.frames()
+	await thaw()
 	await t.settle()
 	let tapped = await t.state()
 	check("a tap on a bounce only holds it a moment", tapped.top === 0 && tapped.head == headBefore, JSON.stringify(tapped))
 
 	// Thrown back into the content.
-	await t.down(200, 250)
-	await t.move(200, 250, 200, 450)
-	await t.move(200, 450, 200, 330, 6, 8)
-	let before = await t.state()
-	await t.up()
-	await t.settle()
+	let before = await t.page.evaluate(() => {
+		freeze()
+		finger("pointerdown", 250)
+		for (let y = 270; y <= 450; y += 20) { tick(8); finger("pointermove", y) }
+		for (let y = 430; y >= 330; y -= 20) { tick(8); finger("pointermove", y) }
+		let top = view.scrollDOM.scrollTop
+		finger("pointerup", 330)
+		finish()
+		return {top}
+	})
 	let thrown = await t.state()
 	check("thrown back from past the edge, it scrolls on into the text", before.top < 0 && thrown.top > 5 && thrown.top == thrown.base, JSON.stringify({before, thrown}))
 
 	// The app takes over.
-	await t.page.evaluate(() => { view.scrollTop = 0 })
-	await t.page.evaluate(() => new Promise(resolve => {
-		view.fling(0, -4000)
-		let f = () => view.scrollDOM.scrollTop < -40 ? resolve() : requestAnimationFrame(f)
-		requestAnimationFrame(f)
-	}))
-	await t.page.evaluate(() => { view.scrollDOM.scrollTop = 500 })
-	let set = await t.state()
+	await bounce()
+	let set = await t.page.evaluate(() => {
+		let over = view.scrollDOM.scrollTop
+		view.scrollDOM.scrollTop = 500
+		return {over, top: view.scrollDOM.scrollTop, next: tick(20)}
+	})
+	await thaw()
 	await t.frames()
 	let kept = await t.state()
-	check("a scrollTop write ends the bounce", set.top == 500 && kept.top == 500 && !kept.scrolling, JSON.stringify({set, kept}))
+	check("a scrollTop write ends the bounce", set.over < 0 && set.top == 500 && set.next == 500 && kept.top == 500 && !kept.scrolling, JSON.stringify({set, kept}))
 
 	// Text thrown back from past the edge goes on as a fling, unless
 	// other input takes over before it's back.
-	let throwBack = then => t.page.evaluate(then => new Promise(resolve => {
+	let throwBack = then => t.page.evaluate(then => {
+		freeze()
 		view.scrollTop = 0
 		view.overscrollTop = -80
-		view.fling(0, 1500)
-		requestAnimationFrame(() => requestAnimationFrame(() => {
-			let over = view.scrollDOM.scrollTop
-			if (then == "wheel") view.scrollDOM.dispatchEvent(new WheelEvent("wheel", {deltaY: 50, bubbles: true, cancelable: true}))
-			if (then == "claim") {
-				let host = view.scroller.host, claim = host.claimTouch
-				host.claimTouch = () => true
-				let init = {pointerId: 7, pointerType: "touch", clientX: 200, clientY: 300, bubbles: true, cancelable: true}
-				// No real pointer to capture.
-				let capture = view.scrollDOM.setPointerCapture
-				view.scrollDOM.setPointerCapture = () => {}
-				view.scrollDOM.dispatchEvent(new PointerEvent("pointerdown", init))
-				view.scrollDOM.setPointerCapture = capture
-				host.claimTouch = claim
-			}
-			resolve({over, after: view.scrollDOM.scrollTop - view.scrollTop})
-		}))
-	}), then)
+		view.scroller.fling(0, 1500, clock)
+		// It's back after about 59ms.
+		let over = tick(30)
+		if (then == "wheel") input(new WheelEvent("wheel", {deltaY: 50, bubbles: true, cancelable: true}))
+		if (then == "claim") {
+			let host = view.scroller.host, claim = host.claimTouch
+			host.claimTouch = () => true
+			finger("pointerdown", 300)
+			host.claimTouch = claim
+		}
+		let after = view.scrollDOM.scrollTop - view.scrollTop, next = tick(1) - view.scrollTop
+		finish()
+		let end = view.scrollDOM.scrollTop
+		if (then == "claim") {
+			freeze()
+			finger("pointercancel", 300)
+			clock = null
+		}
+		return {over, after, next, end}
+	}, then)
 	let plain = await throwBack("nothing")
-	await t.settle()
-	check("thrown back, it scrolls on (nothing else happening)", plain.over < 0 && (await t.state()).top > 20, JSON.stringify({plain, end: await t.state()}))
+	check("thrown back, it scrolls on (nothing else happening)", plain.over < 0 && plain.end > 20, JSON.stringify(plain))
 	let wheeled = await throwBack("wheel")
-	await t.settle()
-	await sleep(200)
-	let wheelEnd = await t.state()
-	check("the wheel takes over: no fling after it", wheeled.over < 0 && wheelEnd.top == 50, JSON.stringify({wheeled, wheelEnd}))
-	check("without the text jumping", wheeled.over == wheeled.after, JSON.stringify(wheeled))
+	check("the wheel takes over: no fling after it", wheeled.over < 0 && wheeled.end == 50, JSON.stringify(wheeled))
+	check("without the text jumping", wheeled.over == wheeled.after && Math.abs(wheeled.next - wheeled.over) < 2, JSON.stringify(wheeled))
 	let claimed = await throwBack("claim")
-	await t.settle()
-	let claimEnd = await t.state()
-	check("a touch taken by a selection handle: no fling under it", claimed.over < 0 && claimEnd.top === 0, JSON.stringify({claimed, claimEnd}))
-	await t.page.evaluate(() => view.scrollDOM.dispatchEvent(new PointerEvent("pointercancel", {pointerId: 7, pointerType: "touch", bubbles: true})))
+	check("a touch taken by a selection handle: no fling under it", claimed.over < 0 && claimed.end === 0, JSON.stringify(claimed))
 
 	// Live, and off means the edge stops the text.
 	await t.page.evaluate(() => { view.reconfigure({rubberBand: false}); view.scrollTop = 0 })
@@ -242,8 +284,7 @@ async function vertical() {
 async function others() {
 	// Horizontally, and only along axes that scroll.
 	const t = await open("kind=longline&lines=50&rubberBand=1&wrap=0")
-	await t.down(150, 300)
-	await t.move(150, 300, 160, 300, 1)
+	await t.start(150, 300, 160, 300)
 	await t.move(160, 300, 360, 300)
 	await t.frames()
 	let held = await t.state()
@@ -277,20 +318,15 @@ async function others() {
 	await small.page.evaluate(() => { document.getElementById("editor").style.flex = "0 0 100px" })
 	await small.page.waitForFunction("Math.abs(view.height - 100) < 1")
 	let y = await small.page.evaluate(() => view.scrollDOM.getBoundingClientRect().top + 20)
-	await small.page.evaluate(() => new Promise(resolve => {
+	await small.page.evaluate(() => {
+		freeze()
 		view.scrollTop = 100
-		view.fling(0, -8000)
 		// The top of the bounce.
-		let last = 0, f = () => {
-			let top = view.scrollDOM.scrollTop
-			if (top < 0 && top > last) return resolve()
-			last = top
-			requestAnimationFrame(f)
-		}
-		requestAnimationFrame(f)
-	}))
+		flingTo(-8000, (top, last) => top < 0 && top > last)
+	})
 	await small.down(200, y)
 	await small.frames()
+	await small.page.evaluate(() => { clock = null })
 	let caught = await small.state()
 	await small.move(200, y, 200, y + 10, 1)
 	await small.move(200, y + 10, 200, y + 12, 1)

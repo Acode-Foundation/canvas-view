@@ -1,13 +1,23 @@
+import {Bounce, rubberBand, rubberBandTravel} from "./rubberband"
 import {computeFling, splinePosition, splineVelocity, VelocityTracker} from "./spline"
 import {ios} from "./touchselect"
 
 export interface ScrollHost {
 	readonly surface: HTMLElement
 	readonly dpr: number
+	/// The scroll position, always within its range.
 	scrollTop: number
 	scrollLeft: number
 	readonly maxScrollTop: number
 	readonly maxScrollLeft: number
+	/// How far past an edge the content is drawn (negative: before the
+	/// start), on top of the scroll position.
+	overscrollTop: number
+	overscrollLeft: number
+	/// Whether drags and flings go past the edges and spring back.
+	readonly rubberBand: boolean
+	readonly width: number
+	readonly height: number
 	/// Fling velocity and wheel multiplier (1 = Android's own feel).
 	readonly scrollSpeed: number
 	/// Called whenever the scroll position changed or a frame is needed.
@@ -47,6 +57,8 @@ interface Axis {
 	start: number
 	distance: number
 	duration: number
+	/// When it started (ms).
+	time: number
 }
 
 function axisPos(f: Axis, t: number) {
@@ -56,6 +68,17 @@ function axisPos(f: Axis, t: number) {
 /// Velocity in px/s `t` ms into the fling (OverScroller's getCurrVelocity).
 function axisVelocity(f: Axis, t: number) {
 	return f.distance / f.duration * 1000 * splineVelocity(t / f.duration)
+}
+
+/// When a fling reaches `edge` (ms after it started).
+function edgeTime(f: Axis, edge: number) {
+	let lo = 0, hi = f.duration
+	for (let i = 0; i < 20; i++) {
+		let mid = (lo + hi) / 2
+		if (f.distance < 0 ? axisPos(f, mid) <= edge : axisPos(f, mid) >= edge) hi = mid
+		else lo = mid
+	}
+	return hi
 }
 
 /// A pause between wheel events that ends a wheel gesture (ms).
@@ -119,12 +142,14 @@ export class ScrollController {
 	private stoppedFling = false
 	private vx = new VelocityTracker()
 	private vy = new VelocityTracker()
-	private flingStart = 0
 	private flingY: Axis | null = null
 	private flingX: Axis | null = null
+	/// Springing back from past an edge (`ScrollHost.rubberBand`).
+	private bounceY: Bounce | null = null
+	private bounceX: Bounce | null = null
 	/// The fling the current touch stopped, kept while the finger pushes
 	/// its way, so that flicking on adds to it.
-	private flywheel: {y: Axis | null, x: Axis | null, start: number} | null = null
+	private flywheel: {y: Axis | null, x: Axis | null} | null = null
 	/// Time of the last flywheel check (or touch sample).
 	private flywheelAt = 0
 	/// Accumulated scroll position at the finger, unclamped, so a drag
@@ -147,13 +172,21 @@ export class ScrollController {
 		dom.addEventListener("wheel", this.onWheel, {passive: false})
 	}
 
-	get flinging() { return !!(this.flingX || this.flingY) }
+	/// Moving by itself: a fling, or a bounce at an edge.
+	get flinging() { return !!(this.flingX || this.flingY || this.bounceX || this.bounceY) }
 
 	get active() { return this.dragging || this.flinging }
 
-	stop() {
+	/// Stop momentum. Content past an edge still has to spring back, but
+	/// then stays there: a bounce thrown back into the content would go
+	/// on as a fling under whatever took over (the wheel, a selection
+	/// handle).
+	stop(time = performance.now()) {
+		let host = this.host
 		this.flingX = this.flingY = null
 		this.flywheel = null
+		if (this.bounceY?.returns) this.bounceY = this.bounce(host.overscrollTop, 0, time, host.height)
+		if (this.bounceX?.returns) this.bounceX = this.bounce(host.overscrollLeft, 0, time, host.width)
 	}
 
 	/// Checked on the finger's samples and its release (no timer: see
@@ -173,8 +206,10 @@ export class ScrollController {
 	/// The position was set from outside (a scrollbar, `scrollTo`):
 	/// momentum mustn't carry on from where the fling was.
 	cancelFling() {
+		this.host.overscrollTop = this.host.overscrollLeft = 0
 		if (!this.flinging) return
 		this.stop()
+		this.bounceX = this.bounceY = null
 		if (!this.dragging) this.endScroll()
 	}
 
@@ -213,11 +248,13 @@ export class ScrollController {
 		// its target anyway, and its events bubble here.
 		if (!ios && !this.host.foreignTarget?.(e.target)) this.host.surface.setPointerCapture(e.pointerId)
 		let wasFlinging = this.flinging
-		let stopped = {y: this.flingY, x: this.flingX, start: this.flingStart}
+		let stopped = {y: this.flingY, x: this.flingX}
 		this.claimed = this.host.claimTouch(e.clientX, e.clientY, e)
-		// The fling stops where it was last drawn.
-		this.stop()
-		if (wasFlinging) this.endScroll()
+		// The fling stops where it was last drawn. A bounce does too,
+		// held by the finger, unless that's busy with something else.
+		this.stop(e.timeStamp)
+		if (!this.claimed) this.bounceX = this.bounceY = null
+		if (wasFlinging && !this.flinging) this.endScroll()
 		if (wasFlinging && !this.claimed) {
 			this.flywheel = stopped
 			this.flywheelAt = e.timeStamp
@@ -238,8 +275,9 @@ export class ScrollController {
 		this.stoppedFling = wasFlinging
 		this.vx.reset()
 		this.vy.reset()
-		this.fingerTop = this.host.scrollTop
-		this.fingerLeft = this.host.scrollLeft
+		let host = this.host
+		this.fingerTop = host.scrollTop + rubberBandTravel(host.overscrollTop, host.height)
+		this.fingerLeft = host.scrollLeft + rubberBandTravel(host.overscrollLeft, host.width)
 		this.track(e.clientX, e.clientY, e.timeStamp)
 	}
 
@@ -292,12 +330,28 @@ export class ScrollController {
 		this.lastY = y
 		if (!this.lockX) {
 			this.fingerTop -= dy
-			this.host.scrollTop = this.fingerTop
+			let host = this.host, max = host.maxScrollTop
+			host.scrollTop = this.fingerTop
+			host.overscrollTop = this.pastEdge(this.fingerTop, max, host.height)
 		}
 		if (!this.lockY) {
 			this.fingerLeft -= dx
-			this.host.scrollLeft = this.fingerLeft
+			let host = this.host, max = host.maxScrollLeft
+			host.scrollLeft = this.fingerLeft
+			host.overscrollLeft = this.pastEdge(this.fingerLeft, max, host.width)
 		}
+	}
+
+	/// How far past the edges a finger at `pos` pulls the content. Like
+	/// a DOM scroller, only along an axis that scrolls.
+	private pastEdge(pos: number, max: number, size: number) {
+		if (max <= 0 || !this.host.rubberBand) return 0
+		return rubberBand(pos < 0 ? pos : Math.max(0, pos - max), size)
+	}
+
+	/// Let go of content held past an edge without throwing it.
+	private release(time: number) {
+		if (this.host.overscrollTop || this.host.overscrollLeft) this.fling(0, 0, time)
 	}
 
 	private onUp = (e: PointerEvent) => {
@@ -313,6 +367,7 @@ export class ScrollController {
 		if (!this.dragging) {
 			// A tap that stopped a fling only stops it.
 			this.flywheel = null
+			this.release(e.timeStamp)
 			if (!this.stoppedFling) this.host.onTap(e.clientX, e.clientY, e)
 			return
 		}
@@ -328,10 +383,9 @@ export class ScrollController {
 		this.checkFlywheel(now)
 		let w = this.flywheel
 		if (w) {
-			let t = now - w.start
 			let boost = (f: Axis | null, v: number) => {
-				if (!f || Math.abs(v) < MIN_BOOST || t >= f.duration) return v
-				let cur = axisVelocity(f, t)
+				if (!f || Math.abs(v) < MIN_BOOST || now - f.time >= f.duration) return v
+				let cur = axisVelocity(f, now - f.time)
 				if (Math.abs(cur) < MIN_BOOST || Math.sign(cur) != Math.sign(v)) return v
 				return clamp(v + cur, MAX_FLING * MAX_BOOST * speed)
 			}
@@ -354,47 +408,93 @@ export class ScrollController {
 		}
 		this.dragging = false
 		this.stop()
-		this.endScroll()
+		if (!this.flinging) this.release(e.timeStamp)
+		if (!this.flinging) this.endScroll()
 	}
 
-	/// Start a fling with a velocity in CSS px/s.
+	/// Start a fling with a velocity in CSS px/s. Content past an edge
+	/// springs back instead, starting with that velocity.
 	fling(vx: number, vy: number, now = performance.now()) {
-		let dpr = this.host.dpr
-		let axis = (v: number, start: number): Axis | null => {
-			if (Math.abs(v) < MIN_FLING) return null
-			let f = computeFling(v, dpr)
-			return f.duration > 0 ? {start, distance: f.distance, duration: f.duration} : null
-		}
-		this.flingY = axis(vy, this.host.scrollTop)
-		this.flingX = axis(vx, this.host.scrollLeft)
-		this.flingStart = now
+		let host = this.host
+		this.bounceY = host.overscrollTop ? this.bounce(host.overscrollTop, vy, now, host.height) : null
+		this.bounceX = host.overscrollLeft ? this.bounce(host.overscrollLeft, vx, now, host.width) : null
+		this.flingY = this.bounceY ? null : this.axis(vy, host.scrollTop, now)
+		this.flingX = this.bounceX ? null : this.axis(vx, host.scrollLeft, now)
 		if (this.flinging) {
 			this.startScroll()
-			this.host.requestFrame()
+			host.requestFrame()
 		}
+	}
+
+	private axis(v: number, start: number, time: number): Axis | null {
+		if (Math.abs(v) < MIN_FLING) return null
+		let f = computeFling(v, this.host.dpr)
+		return f.duration > 0 ? {start, distance: f.distance, duration: f.duration, time} : null
+	}
+
+	/// Flicks that added up can be faster than any single one: they
+	/// don't throw the content further past an edge.
+	private bounce(offset: number, v: number, time: number, size: number) {
+		return new Bounce(offset, Math.max(-MAX_FLING, Math.min(MAX_FLING, v)), time, size)
 	}
 
 	/// Advance momentum to the frame time. Returns true while animating.
 	step(now: number) {
 		if (!this.flinging) return false
-		let t = now - this.flingStart
 		let host = this.host
+		// Bounces first: one thrown back into the content goes on as a
+		// fling, and a fling reaching an edge starts one, in this frame.
+		if (this.bounceY) {
+			let back = this.bounceY.returns
+			if (back && now >= back.time) {
+				this.bounceY = null
+				host.overscrollTop = 0
+				this.flingY = this.axis(back.velocity, host.scrollTop, back.time)
+			}
+		}
+		if (this.bounceX) {
+			let back = this.bounceX.returns
+			if (back && now >= back.time) {
+				this.bounceX = null
+				host.overscrollLeft = 0
+				this.flingX = this.axis(back.velocity, host.scrollLeft, back.time)
+			}
+		}
 		if (this.flingY) {
-			let f = this.flingY
-			let top = axisPos(f, t)
+			let f = this.flingY, max = host.maxScrollTop, top = axisPos(f, now - f.time)
 			host.scrollTop = top
 			// Only the edge it moves toward ends it: a fling starting at the
 			// top is at 0 on its first frame.
-			if (t >= f.duration || (f.distance < 0 ? top <= 0 : top >= host.maxScrollTop)) this.flingY = null
+			let edge = f.distance < 0 ? top <= 0 : top >= max
+			if (edge && max > 0 && host.rubberBand) this.bounceY = this.hitEdge(f, f.distance < 0 ? 0 : max, host.height)
+			if (edge || now - f.time >= f.duration) this.flingY = null
 		}
 		if (this.flingX) {
-			let f = this.flingX
-			let left = axisPos(f, t)
+			let f = this.flingX, max = host.maxScrollLeft, left = axisPos(f, now - f.time)
 			host.scrollLeft = left
-			if (t >= f.duration || (f.distance < 0 ? left <= 0 : left >= host.maxScrollLeft)) this.flingX = null
+			let edge = f.distance < 0 ? left <= 0 : left >= max
+			if (edge && max > 0 && host.rubberBand) this.bounceX = this.hitEdge(f, f.distance < 0 ? 0 : max, host.width)
+			if (edge || now - f.time >= f.duration) this.flingX = null
+		}
+		if (this.bounceY) {
+			let done = this.bounceY.done(now)
+			host.overscrollTop = done ? 0 : this.bounceY.at(now)
+			if (done) this.bounceY = null
+		}
+		if (this.bounceX) {
+			let done = this.bounceX.done(now)
+			host.overscrollLeft = done ? 0 : this.bounceX.at(now)
+			if (done) this.bounceX = null
 		}
 		if (!this.flinging) this.endScroll()
 		return this.flinging
+	}
+
+	/// The bounce of a fling reaching `edge`: from when it got there (not
+	/// from the frame that noticed), with the velocity it had.
+	private hitEdge(f: Axis, edge: number, size: number) {
+		let t = edgeTime(f, edge)
+		return this.bounce(0, axisVelocity(f, t), f.time + t, size)
 	}
 
 	/// The current wheel gesture (events less than WHEEL_GAP apart,
@@ -423,7 +523,7 @@ export class ScrollController {
 		this.wheelTimer = setTimeout(this.endWheel, WHEEL_GAP)
 		if (!g.own) return
 		e.preventDefault()
-		this.stop()
+		this.stop(e.timeStamp)
 		if (g.rail == Rail.Undecided) {
 			g.ax += Math.abs(dx)
 			g.ay += Math.abs(dy)

@@ -101,6 +101,7 @@ src/
     mouse.ts       mouse selection, rectangular selection, text drag-and-drop
     atomic.ts      EditorView.atomicRanges for cursors and pointer selections
     scroll.ts      touch drag, fling, wheel
+    rubberband.ts  UIKit's edge resistance and spring (iOS bounce)
     spline.ts      Android OverScroller spline + velocity tracker (AOSP-derived, see NOTICE)
     theme.ts       CanvasTheme
 demo/              demo pages, fixture generator, CodeMirror/Ace/Monaco comparison pages
@@ -308,6 +309,14 @@ doesn't decode, or lacks the language or has it configured differently
   `OverScroller` spline and LSQ2 velocity tracker, and repeated flicks
   add up (Android's flywheel): a touch moving along a running fling
   keeps it, and the next flick adds its velocity.
+- **Rubber band** (`rubberBand`, default on iOS only): drags go past the
+  edges with UIKit's resistance, and releases and flings reaching an edge
+  spring back (`rubberband.ts`; constants fitted to recordings of Safari's
+  own scrollers). The scroll position proper (`baseTop`, `view.scrollTop`)
+  always stays in range; the distance past the edge is added where things
+  are drawn and hit-tested (`top`), so it's pass offsets only. Code that
+  keeps, moves or restores a position uses the base. `scrollDOM.scrollTop`
+  reports the sum, going below 0 like a DOM scroller's on iOS.
 - Auto-scroll at the edges of a selection drag goes by time, not frames,
   so slow phones scroll as fast.
 - Touch selection mechanics (handles, long press, double/triple tap) are

@@ -111,7 +111,9 @@ export const sections: Section[] = [
 		{key: "caretAnim", label: "Smooth caret animation", def: "off", choices: [["off", "Off"], ["explicit", "Explicit moves"], ["on", "On"]],
 			live: (v, x) => v.reconfigure({cursorSmoothCaretAnimation: x as any})},
 		{key: "smoothScroll", label: "Smooth scrolling (keys, commands)", def: "0", choices: onOff,
-			live: (v, x) => v.reconfigure({smoothScrolling: x == "1"})}
+			live: (v, x) => v.reconfigure({smoothScrolling: x == "1"})},
+		{key: "rubberBand", label: "Bounce at the edges (touch)", def: "auto", choices: [["auto", "On iOS"], ["1", "On"], ["0", "Off"]],
+			live: (v, x) => v.reconfigure({rubberBand: x == "auto" ? undefined : x == "1"})}
 	]},
 	{title: "Editing", settings: [
 		{key: "vim", label: "Vim mode (@replit/codemirror-vim)", def: "0", choices: onOff},

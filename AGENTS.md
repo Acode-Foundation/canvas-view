@@ -306,9 +306,10 @@ doesn't decode, or lacks the language or has it configured differently
 - `touch-action: none`: the view handles every pointer event and never
   uses native overflow scrolling, so **blank frames are impossible by
   construction**. Drags follow the finger 1:1; flings use Android's
-  `OverScroller` spline and LSQ2 velocity tracker, and repeated flicks
-  add up (Android's flywheel): a touch moving along a running fling
-  keeps it, and the next flick adds its velocity.
+  `OverScroller` spline and LSQ2 velocity tracker. Repeated flicks add
+  up like Chrome's: a touch stops a running fling, and flicking on in
+  its direction adds the velocity it started with. Drags lock to an axis
+  like Chrome's (1.25:1), also when only the other axis scrolls.
 - **Rubber band** (`rubberBand`, default on iOS only): drags go past the
   edges with UIKit's resistance, and releases and flings reaching an edge
   spring back (`rubberband.ts`; constants fitted to recordings of Safari's

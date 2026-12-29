@@ -127,7 +127,7 @@ async function vertical() {
 	await t.page.evaluate(() => { view.stats.length = 0 })
 	await t.move(200, 260, 200, 460)
 	await t.frames()
-	let held = await t.state(), want = band(200, held.height)
+	let held = await t.state(), want = band(202, held.height)
 	check("a drag past the top pulls the text down with resistance", Math.abs(-held.top - want) < 1, JSON.stringify({held, want}))
 	check("the scroll position stays in range", held.base == 0, JSON.stringify(held))
 	check("coordsAtPos follows the pulled text", Math.abs(held.line1 - rest.line1 + held.top) < 0.01, JSON.stringify({held, rest}))
@@ -154,11 +154,12 @@ async function vertical() {
 	await t.frames()
 	let bottom = await t.state()
 	check("a drag past the bottom pulls the text up", Math.abs(bottom.top - bottom.max - want) < 1 && bottom.base == bottom.max, JSON.stringify(bottom))
-	// A finger coming back unwinds it 1:1 with the way out.
+	// A finger coming back unwinds it 1:1 with the way out (202px: the
+	// first 10 less the touch slop, and 200).
 	await t.move(200, 390, 200, 640)
 	await t.frames()
 	let undone = await t.state()
-	check("dragging back leaves the band and scrolls on", Math.abs(undone.max - undone.top - 50) < 1 && undone.top == undone.base, JSON.stringify(undone))
+	check("dragging back leaves the band and scrolls on", Math.abs(undone.max - undone.top - 48) < 1 && undone.top == undone.base, JSON.stringify(undone))
 	await sleep(120)
 	await t.up()
 	await t.settle()
@@ -288,7 +289,7 @@ async function others() {
 	await t.move(160, 300, 360, 300)
 	await t.frames()
 	let held = await t.state()
-	check("a drag past the left edge pulls the text right", Math.abs(-held.left - band(200, 412)) < 1 && held.baseLeft == 0 && held.top === 0, JSON.stringify(held))
+	check("a drag past the left edge pulls the text right", Math.abs(-held.left - band(202, 412)) < 1 && held.baseLeft == 0 && held.top === 0, JSON.stringify(held))
 	await t.up()
 	await t.settle()
 	check("and it settles", (await t.state()).left === 0)

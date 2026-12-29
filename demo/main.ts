@@ -354,6 +354,7 @@ let view = new CanvasView({
 	cursorBlinking: get("cursorBlinking") as any,
 	cursorSmoothCaretAnimation: get("caretAnim") as any,
 	smoothScrolling: get("smoothScroll") == "1",
+	rubberBand: get("rubberBand") == "auto" ? undefined : get("rubberBand") == "1",
 	placeholder: "Start typing… (this is the placeholder option)",
 	wrapIndent: /^\d+$/.test(get("wrapIndent")) ? +get("wrapIndent") : get("wrapIndent") as any,
 	textDirection: get("dir") as any,

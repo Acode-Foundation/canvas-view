@@ -144,6 +144,7 @@ run against it unchanged.
 | `readOnlyCursor` | `true` | Steady cursor in non-editable views |
 | `placeholder` | | Shown while the document is empty |
 | `scrollSpeed` | `"normal"` | `"slow"`, `"fast"`, `"fastX2"`, or a multiplier |
+| `rubberBand` | on iOS | Touch scrolling goes past the edges and springs back, like native iOS scroll views |
 | `scrollPastEnd` | `true` | Or a fraction of the view height (`0.25`, `0.5`, `1`) |
 | `horizontalScrollPastEnd` | `0` | Extra px of horizontal room |
 | `tabSize` | from the state | |

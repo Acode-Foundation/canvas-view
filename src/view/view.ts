@@ -189,6 +189,12 @@ export interface CanvasViewConfig {
 	/// presets: "slow" (0.6), "normal" (1, Android's feel), "fast" (1.5),
 	/// "fastX2" (2.2).
 	scrollSpeed?: number | "slow" | "normal" | "fast" | "fastX2"
+	/// Whether touch scrolling goes past the edges and springs back,
+	/// like native iOS scroll views (UIKit's resistance and spring).
+	/// Defaults to true on iPhone and iPad, false elsewhere. As in a DOM
+	/// scroller, `scrollDOM.scrollTop`/`scrollLeft` then go below 0 and
+	/// past the maximum meanwhile.
+	rubberBand?: boolean
 	/// Text input implementation. "auto" uses EditContext where
 	/// available (Chrome/WebView 121+) and a hidden textarea otherwise.
 	input?: "auto" | "editcontext" | "textarea"
@@ -283,6 +289,8 @@ const TOUCH_SLOP = 10
 /// gutter may go to the neighboring line's fold or lint marker.
 const TOUCH_EDGE = 0.35
 const SCROLLBAR = 4
+/// What stays of a scrollbar thumb while the content is past an edge.
+const MIN_THUMB = 8
 /// Far-reaching rects: clipped by the pass, independent of scroll.
 const FAR = 1e6
 /// How long the visual viewport must stay still before the caret is
@@ -388,8 +396,16 @@ export class CanvasView implements ScrollHost, InputHost {
 	private treeSyncTimer: ReturnType<typeof setTimeout> | null = null
 	private treeSyncUrgent = false
 	private syncedTree = -1
-	private top = 0
-	private left = 0
+	/// The scroll position, and how far past an edge the content is
+	/// drawn on top of it (iOS's rubber band, see `ScrollController`).
+	/// `top`/`left` are where it's drawn; anything that keeps, moves or
+	/// restores the position uses the base alone.
+	private baseTop = 0
+	private baseLeft = 0
+	private overTop = 0
+	private overLeft = 0
+	private get top() { return this.baseTop + this.overTop }
+	private get left() { return this.baseLeft + this.overLeft }
 	private frameRequested = false
 	private destroyed = false
 	private pendingInput = -1
@@ -735,8 +751,8 @@ export class CanvasView implements ScrollHost, InputHost {
 		let view = this
 		let external = () => view.scroller?.cancelFling()
 		Object.defineProperties(this.scrollDOM, {
-			scrollTop: {get() { return view.scrollTop }, set(v: number) { external(); view.scrollTop = v }, configurable: true},
-			scrollLeft: {get() { return view.scrollLeft }, set(v: number) { external(); view.scrollLeft = v }, configurable: true},
+			scrollTop: {get() { return view.top }, set(v: number) { external(); view.scrollTop = v }, configurable: true},
+			scrollLeft: {get() { return view.left }, set(v: number) { external(); view.scrollLeft = v }, configurable: true},
 			scrollHeight: {get() { return view.scrollHeightPx }, configurable: true},
 			scrollWidth: {get() { return view.width + view.maxScrollLeft }, configurable: true},
 			scrollTo: {value(a: number | {top?: number, left?: number}, b?: number) {
@@ -875,27 +891,46 @@ export class CanvasView implements ScrollHost, InputHost {
 		return Math.max(0, (this.maxCols + 4) * this.cellWidth + extra - (this.width - this.contentLeft))
 	}
 
-	get scrollTop() { return this.top }
+	/// The scroll position, within the scroll range. While iOS's rubber
+	/// band has the content past an edge (`rubberBand`), that edge;
+	/// `scrollDOM.scrollTop` goes past it, as a DOM scroller's does.
+	get scrollTop() { return this.baseTop }
 	set scrollTop(v: number) {
 		// Any other scroll (touch, wheel, the app) takes over from a
 		// smooth scroll.
 		if (!this.scrollAnimating) this.scrollAnim = null
 		let next = Math.max(0, Math.min(this.maxScrollTop, v))
-		if (next != this.top) {
-			this.top = next
+		if (next != this.baseTop) {
+			this.baseTop = next
 			this.requestFrame()
 		}
 	}
 
-	get scrollLeft() { return this.left }
+	get scrollLeft() { return this.baseLeft }
 	set scrollLeft(v: number) {
 		if (!this.scrollAnimating) this.scrollAnim = null
 		let next = Math.max(0, Math.min(this.maxScrollLeft, v))
-		if (next != this.left) {
-			this.left = next
+		if (next != this.baseLeft) {
+			this.baseLeft = next
 			this.requestFrame()
 		}
 	}
+
+	get overscrollTop() { return this.overTop }
+	set overscrollTop(v: number) {
+		if (v == this.overTop) return
+		this.overTop = v
+		this.requestFrame()
+	}
+
+	get overscrollLeft() { return this.overLeft }
+	set overscrollLeft(v: number) {
+		if (v == this.overLeft) return
+		this.overLeft = v
+		this.requestFrame()
+	}
+
+	get rubberBand() { return this.config.rubberBand ?? ios }
 
 	/// Top of line `n`'s visual line in content coordinates.
 	lineTop(n: number) { return this.rowTop(this.lines.rowOf(n)) }
@@ -1060,8 +1095,8 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (!res) return
 		if (res.points.length) {
 			// Widgets appearing above the top line mustn't move the text in view.
-			let anchor = this.lines.lineAtRow(this.rowAtHeight(this.top))
-			let offset = this.top - this.rowTop(anchor.rowStart)
+			let anchor = this.lines.lineAtRow(this.rowAtHeight(this.baseTop))
+			let offset = this.baseTop - this.rowTop(anchor.rowStart)
 			this.lines.invalidate(res.points)
 			if (!this.lines.identity && !changes) this.keepAnchor(anchor.line, offset)
 		}
@@ -1110,8 +1145,8 @@ export class CanvasView implements ScrollHost, InputHost {
 	}
 
 	/// Where scrolling is headed: a smooth scroll's target, or here.
-	private get destTop() { return this.scrollAnim ? this.scrollAnim.toTop : this.top }
-	private get destLeft() { return this.scrollAnim ? this.scrollAnim.toLeft : this.left }
+	private get destTop() { return this.scrollAnim ? this.scrollAnim.toTop : this.baseTop }
+	private get destLeft() { return this.scrollAnim ? this.scrollAnim.toLeft : this.baseLeft }
 
 	/// Scroll to `top`/`left` (null keeps the axis' destination), with
 	/// `smooth` and the `smoothScrolling` option over SCROLL_MS. Long
@@ -1125,11 +1160,11 @@ export class CanvasView implements ScrollHost, InputHost {
 		}
 		let toTop = Math.max(0, Math.min(this.maxScrollTop, top ?? this.destTop))
 		let toLeft = Math.max(0, Math.min(this.maxScrollLeft, left ?? this.destLeft))
-		let fromTop = this.top, fromLeft = this.left
+		let fromTop = this.baseTop, fromLeft = this.baseLeft
 		let spanY = this.visibleHeight * 1.5, spanX = (this.width - this.contentLeft) * 1.5
 		if (Math.abs(toTop - fromTop) > spanY) fromTop = toTop - Math.sign(toTop - fromTop) * spanY
 		if (Math.abs(toLeft - fromLeft) > spanX) fromLeft = toLeft - Math.sign(toLeft - fromLeft) * spanX
-		if (toTop == this.top && toLeft == this.left) {
+		if (toTop == this.baseTop && toLeft == this.baseLeft) {
 			this.scrollAnim = null
 			return
 		}
@@ -1183,8 +1218,8 @@ export class CanvasView implements ScrollHost, InputHost {
 		this.syncWrapping()
 		this.vp.first = 0
 		this.vp.last = -1
-		this.scrollTop = this.top
-		this.scrollLeft = this.left
+		this.scrollTop = this.baseTop
+		this.scrollLeft = this.baseLeft
 		this.plugins = new PluginHost(this, this.plugins)
 		this.plugins.init()
 		this.syncCSS()
@@ -1361,8 +1396,8 @@ export class CanvasView implements ScrollHost, InputHost {
 	/// A block widget's height changed: re-measure its rows, keeping the
 	/// top line in place.
 	private blockResized(point: PointDeco) {
-		let anchor = this.lines.lineAtRow(this.rowAtHeight(this.top))
-		let offset = this.top - this.rowTop(anchor.rowStart)
+		let anchor = this.lines.lineAtRow(this.rowAtHeight(this.baseTop))
+		let offset = this.baseTop - this.rowTop(anchor.rowStart)
 		this.lines.invalidate([Math.max(0, point.from - 1), point.to + 1])
 		this.keepAnchor(anchor.line, offset)
 		this.requestFrame()
@@ -1449,8 +1484,8 @@ export class CanvasView implements ScrollHost, InputHost {
 	/// Inline widgets' DOM changed in place (CodeMirror widget DOM is
 	/// live): lay out and draw their lines again.
 	private widgetsChanged(ranges: number[]) {
-		let anchor = this.lines.lineAtRow(this.rowAtHeight(this.top))
-		let offset = this.top - this.rowTop(anchor.rowStart)
+		let anchor = this.lines.lineAtRow(this.rowAtHeight(this.baseTop))
+		let offset = this.baseTop - this.rowTop(anchor.rowStart)
 		this.lines.invalidate(ranges)
 		if (!this.lines.identity) this.keepAnchor(anchor.line, offset)
 		this.scene.invalidate(ranges)
@@ -1766,7 +1801,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		"wrapIndent" | "lineWrapping" | "textDirection" | "indentGuides" | "lineNumbers" | "cursorBlinkRate" | "highlightActiveLine" | "cursorWidth" |
 		"placeholder" | "showWhitespace" | "onLineNumberClick" | "rainbowBrackets" | "gutterMarkers" | "readOnlyCursor" | "stickyScroll" |
 		"fontLigatures" | "nativeContextMenu" | "cursorStyle" | "cursorBlinking" | "cursorSmoothCaretAnimation" | "smoothScrolling" |
-		"bracketPairGuides">) {
+		"bracketPairGuides" | "rubberBand">) {
 		Object.assign(this.config, options)
 		if ("fontLigatures" in options) this.syncLigatures()
 		if ("readOnlyCursor" in options) this.syncWritable()
@@ -1781,8 +1816,8 @@ export class CanvasView implements ScrollHost, InputHost {
 			this.scrollPastEnd = past === true ? 1 : past === false ? 0 : Math.max(0, Math.min(1, past))
 		}
 		this.syncWrapping()
-		this.scrollTop = this.top
-		this.scrollLeft = this.left
+		this.scrollTop = this.baseTop
+		this.scrollLeft = this.baseLeft
 		this.dynKey = []
 		this.sticky.key = []
 		this.scene.reset(this.scene.origin)
@@ -2407,9 +2442,9 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (lines.identity) return
 		let lh = this.lineHeight, screen = Math.ceil(this.height / lh) + 1
 		for (let attempt = 0; attempt < 3; attempt++) {
-			let topRow = this.rowAtHeight(this.top)
+			let topRow = this.rowAtHeight(this.baseTop)
 			let anchor = lines.lineAtRow(topRow)
-			let offset = this.top - this.rowTop(anchor.rowStart)
+			let offset = this.baseTop - this.rowTop(anchor.rowStart)
 			let a = lines.lineAtRow(topRow - screen).line, b = lines.lineAtRow(topRow + screen * 2).line
 			let m = lines.measure(a, b, anchor.line)
 			if (!m.total) break
@@ -2424,9 +2459,9 @@ export class CanvasView implements ScrollHost, InputHost {
 	/// the next scroll snapped it back (canvas-view#6). One comparison
 	/// per update (the row total is cached, and the frame needs it anyway).
 	private clampScrollTop() {
-		let before = this.top, max = this.maxScrollTop
+		let before = this.baseTop, max = this.maxScrollTop
 		if (before <= max) return
-		this.top = max
+		this.baseTop = max
 		this.scroller.shift(max - before)
 		this.requestFrame()
 	}
@@ -2435,10 +2470,10 @@ export class CanvasView implements ScrollHost, InputHost {
 		// Above the first row (in the padding or the head's block
 		// widgets): let a growing head push the text down, so it shows.
 		if (offset < 0) return
-		let before = this.top
+		let before = this.baseTop
 		let next = Math.max(0, Math.min(this.maxScrollTop, this.rowTop(this.lines.rowOf(line)) + offset))
 		if (next != before) {
-			this.top = next
+			this.baseTop = next
 			this.scroller.shift(next - before)
 		}
 	}
@@ -2451,9 +2486,9 @@ export class CanvasView implements ScrollHost, InputHost {
 			this.idleTimer = null
 			if (this.destroyed || this.lines.identity) return
 			if (this.scroller.active) { this.idleTimer = setTimeout(step, 100); return }
-			let topRow = this.rowAtHeight(this.top)
+			let topRow = this.rowAtHeight(this.baseTop)
 			let anchor = this.lines.lineAtRow(topRow)
-			let offset = this.top - this.rowTop(anchor.rowStart)
+			let offset = this.baseTop - this.rowTop(anchor.rowStart)
 			let res = this.lines.measureIdle(anchor.line, anchor.line, performance.now() + 4)
 			if (res.total) {
 				this.keepAnchor(anchor.line, offset)
@@ -2513,7 +2548,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		let wantFirst = lines.lineAtRow(firstRow - Math.ceil(screen * (dir > 0 ? 0.5 : dir < 0 ? 1.5 : 1))).line
 		let wantLast = lines.lineAtRow(lastRow + Math.ceil(screen * (dir < 0 ? 0.5 : dir > 0 ? 1.5 : 1))).line
 		let cw = this.cellWidth, room = this.width - this.contentLeft
-		let colFirst = Math.floor(this.left / cw), colLast = Math.ceil((this.left + room) / cw)
+		let colFirst = Math.max(0, Math.floor(this.left / cw)), colLast = Math.ceil((this.left + room) / cw)
 		let emitted = 0
 		for (let attempt = 0; attempt < 2; attempt++) {
 			let generation = this.atlas.generation
@@ -2974,8 +3009,11 @@ export class CanvasView implements ScrollHost, InputHost {
 			if (vSize) pushRect(this.vThumb, this.width - SCROLLBAR - 2, 0, SCROLLBAR, vSize, t.scrollbar)
 			if (hSize) pushRect(this.hThumb, this.contentLeft, this.height - SCROLLBAR - 2, hSize, SCROLLBAR, t.scrollbar)
 		}
-		th.vY = vSize && this.maxScrollTop ? this.top / this.maxScrollTop * (this.height - vSize) : 0
-		th.hX = hSize ? this.left / maxLeft * (room - hSize) : 0
+		// Past an edge the thumb slides out over it, which looks like
+		// iOS's shrinking one without rebuilding anything.
+		let past = (over: number, size: number) => Math.sign(over) * Math.min(Math.abs(over), size - MIN_THUMB)
+		th.vY = vSize && this.maxScrollTop ? this.baseTop / this.maxScrollTop * (this.height - vSize) + past(this.overTop, vSize) : 0
+		th.hX = hSize ? this.baseLeft / maxLeft * (room - hSize) + past(this.overLeft, hSize) : 0
 	}
 
 	/// Call `f(row, x1, x2)` (x in cells from the row start) for each row
@@ -3676,7 +3714,7 @@ export class CanvasView implements ScrollHost, InputHost {
 	/// The visible unwrapped columns of the text area.
 	private visibleCols() {
 		let cw = this.cellWidth
-		return {from: Math.floor(this.left / cw), to: Math.ceil((this.left + this.width - this.contentLeft) / cw)}
+		return {from: Math.max(0, Math.floor(this.left / cw)), to: Math.ceil((this.left + this.width - this.contentLeft) / cw)}
 	}
 
 	private emitSticky(lines: number[]) {
@@ -3833,7 +3871,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		}
 		put("glyph", this.handleGlyphs, textX, sceneY, null)
 		put("rect", this.vThumb, 0, this.thumbs.vY, null)
-		put("rect", this.hThumb, this.thumbs.hX, 0, null)
+		put("rect", this.hThumb, this.thumbs.hX, 0, content)
 		p.length = i
 		return p
 	}
@@ -4049,8 +4087,8 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (widthChanged) this.syncWrapping()
 		// The scene doesn't depend on the size (unless wrapping), so
 		// resizing (e.g. every frame of a keyboard animation) rebuilds nothing.
-		this.scrollTop = this.top
-		this.scrollLeft = this.left
+		this.scrollTop = this.baseTop
+		this.scrollLeft = this.baseLeft
 		this.updateKeyboardInset(false)
 		// A keyboard opening with `resizes-content` shrinks the editor:
 		// keep the caret in view, like native editors. With an inset from
@@ -4084,7 +4122,7 @@ export class CanvasView implements ScrollHost, InputHost {
 		if (Math.abs(inset - this.bottomInset) < 0.5) return
 		let grew = inset > this.bottomInset
 		this.bottomInset = inset
-		this.scrollTop = this.top
+		this.scrollTop = this.baseTop
 		// Keep the caret above an overlaying keyboard once the viewport has
 		// settled, not on every step. With `adjustResize` (Acode, Cordova)
 		// Android WebView reports a visual viewport shorter than the resized

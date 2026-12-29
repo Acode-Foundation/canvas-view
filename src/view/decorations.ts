@@ -194,11 +194,23 @@ export class DecoState {
 		})
 		this.sets = next
 		this.view = view
-		if (changes || points.length) this.rebuildPoints(doc, changes, points)
-		return {marks, points}
+		// `RangeSet.compare` skips the edited text: points deleted with it,
+		// or added in it, aren't reported.
+		let edited: number[] = []
+		changes?.iterChangedRanges((_fromA, _toA, from, to) => { addRange(edited, from, to) })
+		let moved = changes || points.length ? this.rebuildPoints(doc, changes, points, edited) : []
+		return {marks, points: mergeRanges(points, moved)}
 	}
 
-	private rebuildPoints(doc: Text, changes: ChangeDesc | null, changed: number[]) {
+	/// `reported`: ranges with changed points. `edited`: edited ranges,
+	/// whose points are collected again too; returns those that had or
+	/// have any.
+	private rebuildPoints(doc: Text, changes: ChangeDesc | null, reported: number[], edited: number[] = []) {
+		let changed = mergeRanges(reported, edited), touched = new Set<number>()
+		let touch = (p: {from: number, to: number}) => {
+			let i = rangeAt(edited, p.from, p.to)
+			if (i >= 0) touched.add(i)
+		}
 		// Map known points in place (they stay sorted) and drop those in
 		// changed ranges; re-collect those ranges, sort just the few new
 		// points, and merge. Linear in the number of points, no copies:
@@ -213,7 +225,8 @@ export class DecoState {
 			for (let p of this.points) {
 				let from = changes ? changes.mapPos(p.from, 1) : p.from
 				let to = changes ? changes.mapPos(p.to, -1) : p.to
-				if (inRanges(changed, from, to)) {
+				if (rangeAt(changed, from, to) >= 0) {
+					touch({from, to})
 					if (!p.block && p.deco.spec.widget) dropped.push({...p, from})
 					continue
 				}
@@ -233,6 +246,7 @@ export class DecoState {
 			})
 		}
 		for (let i = 0; i < changed.length; i += 2) collect(changed[i], changed[i + 1])
+		fresh.forEach(touch)
 		if (dropped.length) this.reuseWidgets(dropped, fresh)
 		let order = (a: PointDeco, b: PointDeco) => a.from - b.from || a.side - b.side || a.to - b.to
 		fresh.sort(order)
@@ -264,8 +278,8 @@ export class DecoState {
 		this.points = out
 		this.blockCount = blocks
 		this.coverCount = covers
+		return [...touched].sort((a, b) => a - b).flatMap(i => [edited[i], edited[i + 1]])
 	}
-
 
 	/// Like CodeMirror, a widget replacing one at the same position
 	/// reuses its label when they're equal (no `toDOM`), and its DOM
@@ -583,7 +597,25 @@ function addRange(ranges: number[], from: number, to: number) {
 	else ranges.push(from, to)
 }
 
-function inRanges(ranges: readonly number[], from: number, to: number) {
-	for (let i = 0; i < ranges.length; i += 2) if (ranges[i] <= to && ranges[i + 1] >= from) return true
-	return false
+/// Union of two sorted lists of flat [from, to] pairs.
+function mergeRanges(a: number[], b: number[]) {
+	if (!a.length || !b.length) return a.length ? a : b
+	let out: number[] = []
+	for (let i = 0, j = 0; i < a.length || j < b.length;) {
+		if (j == b.length || i < a.length && a[i] <= b[j]) addRange(out, a[i++], a[i++])
+		else addRange(out, b[j++], b[j++])
+	}
+	return out
+}
+
+/// Index of a range touching [from, to] in sorted flat [from, to]
+/// pairs, or -1.
+function rangeAt(ranges: readonly number[], from: number, to: number) {
+	let lo = 0, hi = ranges.length / 2
+	while (lo < hi) {
+		let mid = (lo + hi) >> 1
+		if (ranges[mid * 2 + 1] < from) lo = mid + 1
+		else hi = mid
+	}
+	return lo < ranges.length / 2 && ranges[lo * 2] <= to ? lo * 2 : -1
 }

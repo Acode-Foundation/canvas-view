@@ -8,7 +8,8 @@ export type HandleKind = "cursor" | "start" | "end"
 /// What a consumer needs to draw its own selection menu.
 export type SelectionMenuEvent = {
 	type: "show"
-	/// "cursor" when shown for a caret (tap on the cursor handle),
+	/// "cursor" when shown for a caret (tap on the cursor handle, or a
+	/// long press where there's no word),
 	/// "selection" for a non-empty selection.
 	trigger: "cursor" | "selection"
 	/// Client rect around the selection (or the caret line).
@@ -573,7 +574,10 @@ export class TouchSelection {
 			return
 		}
 		if (sel.empty) {
+			// A long press where there's no word (an empty line or document):
+			// Android's text fields offer Paste there.
 			this.setMode("cursor")
+			if (!cancelled) this.showMenu("cursor", "cursor")
 			return
 		}
 		this.setMode("selection")

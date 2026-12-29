@@ -401,6 +401,51 @@ check("dragging a handle to the edge auto-scrolls", mid.top > top0 + 50, JSON.st
 let lineOfTo = await page.evaluate(to => view.state.doc.lineAt(to).number, mid.to)
 check("selection follows the auto-scroll", lineOfTo > 30, `line ${lineOfTo}`)
 
+// Auto-scrolling goes by time: slow frames don't slow it down, a stall
+// doesn't make it jump, and a finger held still keeps it going.
+{
+	let hold = async slow => {
+		await page.evaluate(() => { view.scrollTop = 0 })
+		await frames()
+		let p = await at(await posOf(5, "Resolves"))
+		await tap(p.x, p.y)
+		await tap(p.x, p.y)
+		let h = await handleRect("end")
+		await touch("touchStart", h.x, h.y)
+		for (let y = h.y; y < 850; y += 60) {
+			await sleep(16)
+			await touch("touchMove", h.x, Math.min(850, y))
+		}
+		await touch("touchMove", h.x, 850)
+		let speed = await page.evaluate(slow => new Promise(done => {
+			let t0 = 0, top0 = 0
+			let step = t => {
+				if (!t0) { t0 = t; top0 = view.scrollTop }
+				if (t - t0 > 600) return done((view.scrollTop - top0) / (t - t0))
+				if (slow) for (let end = performance.now() + slow; performance.now() < end;);
+				requestAnimationFrame(step)
+			}
+			requestAnimationFrame(step)
+		}), slow)
+		let jump = await page.evaluate(() => new Promise(done => {
+			requestAnimationFrame(() => {
+				let top = view.scrollTop
+				for (let end = performance.now() + 500; performance.now() < end;);
+				requestAnimationFrame(() => requestAnimationFrame(() => done(view.scrollTop - top)))
+			})
+		}))
+		await touch("touchEnd")
+		await frames()
+		let top = await page.evaluate(() => view.scrollTop)
+		await sleep(100)
+		return {speed, jump, stopped: await page.evaluate(() => view.scrollTop) == top}
+	}
+	let fast = await hold(0), slow = await hold(45)
+	check("auto-scroll speed doesn't depend on the frame rate", fast.speed > 0.1 && Math.abs(slow.speed / fast.speed - 1) < 0.25, JSON.stringify({fast, slow}))
+	check("auto-scroll doesn't jump after a stall", fast.jump > 0 && fast.jump < fast.speed * 250, JSON.stringify(fast))
+	check("auto-scroll stops with the touch", fast.stopped && slow.stopped, JSON.stringify({fast, slow}))
+}
+
 // Mouse: double click selects a word, triple click a line.
 await page.evaluate(() => { view.scrollTop = 0 })
 await frames()

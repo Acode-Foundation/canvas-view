@@ -1932,13 +1932,14 @@ export class CanvasView implements ScrollHost, InputHost {
 		// Line n + 1 starts right below line n.
 		let next = (n: number) => lines.rowOf(n) + lines.rowsAt(n) == lines.rowOf(n + 1)
 		let budget = 8000
+		// Before the loops over the selection's lines: it may be long.
+		if (doc.lineAt(main.to).to - doc.lineAt(main.from).from > budget) return null
 		let from = head, to = head
 		if (!plain(head)) return null
 		// The selection's lines first (they may run off screen), then the
 		// visible ones around them.
 		for (let a = doc.lineAt(main.from).number; from > a; from--) if (!plain(from - 1) || !next(from - 1)) return null
 		for (let b = doc.lineAt(main.to).number; to < b; to++) if (!plain(to + 1) || !next(to)) return null
-		if (doc.line(to).to - doc.line(from).from > budget) return null
 		for (let up = true, down = true; up || down;) {
 			up &&= from > 1 && lines.rowOf(from - 1) >= firstRow && plain(from - 1) && next(from - 1) &&
 				doc.line(to).to - doc.line(from - 1).from <= budget

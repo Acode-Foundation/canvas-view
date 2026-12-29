@@ -326,6 +326,209 @@ check("atomic: typing after the deletion goes to the cursor", await line3() == "
 	await htmlPage.close()
 }
 
+// A long selection (Acode#3376): the textarea holds a stand-in for it,
+// not its text, and everything a keyboard does to it applies to the
+// whole selection.
+{
+	let big = await phonePage(browser)
+	let bcdp = await big.createCDPSession()
+	await big.goto(`${server.url}/index.html?kind=js&lines=3000&backend=${backend}&input=${input}&bare=1`)
+	await big.waitForFunction("window.ready === true")
+	let settle = () => big.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 20)))))
+	// Lines 100 to `last` selected, in a document that's the same each time.
+	let original = await big.evaluate(() => view.state.doc.toString())
+	let select = async (last = 2000, backward = false) => {
+		await big.evaluate((original, last, backward) => {
+			if (view.state.doc.toString() != original)
+				view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: original}})
+			let from = view.state.doc.line(100).from, to = view.state.doc.line(last).to
+			window.range = {from, to}
+			view.dispatch({selection: backward ? {anchor: to, head: from} : {anchor: from, head: to}})
+			view.focus()
+		}, original, last, backward)
+		await settle()
+	}
+	/// Whether the document is the original with the selection replaced by
+	/// `text` ("$" stands for the selected text), and the cursor's offset from
+	/// the selection's start.
+	let replaced = async text => {
+		await settle()
+		return big.evaluate((original, text) => {
+			let {from, to} = window.range, doc = view.state.doc.toString(), sel = view.state.selection.main
+			let want = original.slice(0, from) + text.split("$").join(original.slice(from, to)) + original.slice(to)
+			return {ok: doc == want, length: doc.length - want.length, anchor: sel.anchor - from, head: sel.head - from, size: to - from}
+		}, original, text)
+	}
+	let r
+
+	await select()
+	await big.keyboard.type("x")
+	r = await replaced("x")
+	check("long selection: typing replaces all of it", r.ok && r.head == 1 && r.anchor == 1, JSON.stringify(r))
+	await big.keyboard.type("yz")
+	r = await replaced("xyz")
+	check("long selection: typing goes on after it", r.ok && r.head == 3, JSON.stringify(r))
+	await big.keyboard.down(mod)
+	await big.keyboard.press("z")
+	await big.keyboard.up(mod)
+	r = await replaced("$")
+	check("long selection: undo brings it back", r.ok, JSON.stringify(r))
+
+	await select(2000, true)
+	await big.keyboard.press("Backspace")
+	r = await replaced("")
+	check("long selection: Backspace deletes it", r.ok && r.head == 0, JSON.stringify(r))
+	await select()
+	await big.keyboard.type("(")
+	r = await replaced("($)")
+	check("long selection: closeBrackets wraps it", r.ok && r.anchor == 1 && r.head == 1 + r.size, JSON.stringify(r))
+	await select()
+	await big.keyboard.press("ArrowLeft")
+	r = await replaced("$")
+	check("long selection: an arrow collapses it", r.ok && r.anchor == 0 && r.head == 0, JSON.stringify(r))
+
+	await select()
+	await bcdp.send("Input.imeSetComposition", {text: "に", selectionStart: 1, selectionEnd: 1})
+	r = await replaced("に")
+	check("long selection: a composition replaces it", r.ok && r.head == 1, JSON.stringify(r))
+	await bcdp.send("Input.imeSetComposition", {text: "にほ", selectionStart: 2, selectionEnd: 2})
+	r = await replaced("にほ")
+	check("long selection: the composition goes on", r.ok && r.head == 2, JSON.stringify(r))
+	await bcdp.send("Input.insertText", {text: "日本"})
+	r = await replaced("日本")
+	check("long selection: the composition commits", r.ok && r.head == 2 && !await big.evaluate(() => view.composing), JSON.stringify(r))
+	await big.keyboard.type("!")
+	r = await replaced("日本!")
+	check("long selection: typing after the composition", r.ok && r.head == 3, JSON.stringify(r))
+
+	// Selected backward (the window or stand-in is at its other end).
+	await select(2000, true)
+	await big.keyboard.type("xy")
+	r = await replaced("xy")
+	check("long backward selection: typing replaces it and goes on", r.ok && r.head == 2, JSON.stringify(r))
+	await select(2000, true)
+	await bcdp.send("Input.imeSetComposition", {text: "に", selectionStart: 1, selectionEnd: 1})
+	await bcdp.send("Input.imeSetComposition", {text: "にほ", selectionStart: 2, selectionEnd: 2})
+	await bcdp.send("Input.insertText", {text: "日本"})
+	await big.keyboard.type("!")
+	r = await replaced("日本!")
+	check("long backward selection: a composition replaces it", r.ok && r.head == 3, JSON.stringify(r))
+	// Typing the character the selection starts with.
+	await select()
+	let first = await big.evaluate(() => view.state.sliceDoc(window.range.from, window.range.from + 1))
+	await bcdp.send("Input.imeSetComposition", {text: first, selectionStart: 1, selectionEnd: 1})
+	await bcdp.send("Input.imeSetComposition", {text: first + "k", selectionStart: 2, selectionEnd: 2})
+	await bcdp.send("Input.insertText", {text: first + "k"})
+	await big.keyboard.type("!")
+	r = await replaced(first + "k!")
+	check("long selection: replaced by the character it starts with", r.ok && r.head == 3, JSON.stringify({first, r}))
+	await select()
+	await big.evaluate(() => view.dispatch({effects: window.cmApi.readOnlyCompartment.reconfigure(window.cmApi.EditorState.readOnly.of(true))}))
+	await bcdp.send("Input.insertText", {text: "q"})
+	r = await replaced("$")
+	check("long selection: read-only keeps all of it", r.ok && r.anchor == 0 && r.head == r.size, JSON.stringify(r))
+	await big.evaluate(() => view.dispatch({effects: window.cmApi.readOnlyCompartment.reconfigure(window.cmApi.EditorState.readOnly.of(false))}))
+	if (input == "editcontext") {
+		await select()
+		await big.keyboard.type("(")
+		await big.keyboard.type("x")
+		let synced = await big.evaluate(() => {
+			let i = view.input
+			return i.context.text == view.state.doc.sliceString(i.from, i.to) && i.context.selectionEnd == view.state.selection.main.head - i.from
+		})
+		check("long selection: the context stays in sync", synced)
+	}
+
+	await select()
+	let clip = await big.evaluate(() => ["copy", "cut"].map(type => {
+		let dt = new DataTransfer(), {from, to} = window.range, text = view.state.sliceDoc(from, to)
+		view.contentDOM.dispatchEvent(new ClipboardEvent(type, {clipboardData: dt, bubbles: true, cancelable: true}))
+		return dt.getData("text/plain") == text
+	}))
+	r = await replaced("")
+	check("long selection: copy and cut take all of it", clip[0] && clip[1] && r.ok, JSON.stringify({clip, r}))
+
+	await select()
+	await sleep(100)
+	await big.evaluate(() => { view.contentDOM.blur(); view.focus() })
+	await sleep(100)
+	r = await replaced("$")
+	check("long selection: kept while nothing is typed", r.ok && r.anchor == 0 && r.head == r.size, JSON.stringify(r))
+	await select(2000, true)
+	await sleep(100)
+	r = await replaced("$")
+	check("long selection: kept backward too", r.ok && r.head == 0 && r.anchor == r.size, JSON.stringify(r))
+
+	if (input == "textarea") {
+		let el = () => big.evaluate(() => {
+			let el = view.input.element, m = view.state.selection.main
+			return {length: el.value.length, selected: el.selectionEnd - el.selectionStart,
+				same: el.value.slice(el.selectionStart, el.selectionEnd) == view.state.sliceDoc(m.from, m.to)}
+		})
+		await select(130)
+		let short = await el()
+		check("a short selection is in the textarea as it is", short.same && short.selected > 500, JSON.stringify(short))
+		// Growing it line by line, as a handle drag does.
+		let sets = await big.evaluate(() => {
+			let el = view.input.element, proto = HTMLTextAreaElement.prototype, value = Object.getOwnPropertyDescriptor(proto, "value")
+			let sets = [], longest = 0, count = () => sets.push(el.value.length)
+			Object.defineProperty(el, "value", {configurable: true, get() { return value.get.call(this) },
+				set(v) { value.set.call(this, v); longest = Math.max(longest, v.length); count() }})
+			let {from} = window.range, step = (a, b) => {
+				let n = sets.length
+				for (let l = a; l <= b; l++) view.dispatch({selection: {anchor: from, head: view.state.doc.line(l).to}, userEvent: "select.pointer"})
+				return sets.length - n
+			}
+			step(131, 400)
+			let late = step(401, 2500)
+			delete el.value
+			return {longest, late, now: el.value.length}
+		})
+		check("a growing selection doesn't rewrite the textarea", sets.late == 0 && sets.now == 1 && sets.longest < 8000, JSON.stringify(sets))
+
+		// What virtual keyboards do without key events.
+		let edit = f => big.evaluate(f => {
+			let el = view.input.element
+			new Function("el", f)(el)
+			el.dispatchEvent(new InputEvent("input", {bubbles: true}))
+		}, f)
+		await select()
+		await big.evaluate(() => document.execCommand("delete"))
+		r = await replaced("")
+		check("long selection: deleted by a keyboard without keys", r.ok && r.head == 0, JSON.stringify(r))
+		await big.evaluate(() => document.execCommand("delete"))
+		r = await big.evaluate(original => ({now: view.state.doc.length, before: original.length - (window.range.to - window.range.from)}), original)
+		check("long selection: the text before it can be deleted next", r.now == r.before - 1, JSON.stringify(r))
+		await select()
+		await edit("let v = el.value; el.value = '\"' + v + '\"'; el.setSelectionRange(v.length + 2, v.length + 2)")
+		r = await replaced('"$"')
+		check("long selection: quoted by a keyboard", r.ok && r.head == r.size + 2, JSON.stringify(r))
+		await select()
+		await edit("el.setRangeText('ab', el.value.length, el.value.length, 'end')")
+		r = await replaced("$ab")
+		check("long selection: text added after it", r.ok && r.head == r.size + 2, JSON.stringify(r))
+		await select()
+		await edit("el.setRangeText('ab', 0, 0, 'end')")
+		r = await replaced("ab$")
+		check("long selection: text added before it", r.ok && r.head == 2, JSON.stringify(r))
+		for (let [end, name] of [[false, "start"], [true, "end"]]) {
+			await select()
+			await big.evaluate(end => { let el = view.input.element, at = end ? el.value.length : 0; el.setSelectionRange(at, at) }, end)
+			await sleep(100)
+			r = await replaced("$")
+			let ctx = await el()
+			check(`long selection: a keyboard moves the caret to its ${name}`, r.ok && r.anchor == r.head && r.head == (end ? r.size : 0) && ctx.length > 1,
+				JSON.stringify({r, ctx}))
+		}
+		await select()
+		await big.evaluate(() => view.dispatch({effects: window.cmApi.readOnlyCompartment.reconfigure(window.cmApi.EditorState.readOnly.of(true))}))
+		await edit("el.value = 'q'")
+		r = await replaced("$")
+		check("long selection: read-only keeps it", r.ok && r.anchor == 0 && r.head == r.size && (await el()).selected == 1, JSON.stringify(r))
+	}
+	await big.close()
+}
+
 // iOS: the textarea is laid out over the drawn text while focused, so the
 // keyboard trackpad (holding the space bar) hit-tests real positions.
 if (input == "textarea") {

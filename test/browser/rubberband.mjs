@@ -190,6 +190,44 @@ async function vertical() {
 	let kept = await t.state()
 	check("a scrollTop write ends the bounce", set.top == 500 && kept.top == 500 && !kept.scrolling, JSON.stringify({set, kept}))
 
+	// Text thrown back from past the edge goes on as a fling, unless
+	// other input takes over before it's back.
+	let throwBack = then => t.page.evaluate(then => new Promise(resolve => {
+		view.scrollTop = 0
+		view.overscrollTop = -80
+		view.fling(0, 1500)
+		requestAnimationFrame(() => requestAnimationFrame(() => {
+			let over = view.scrollDOM.scrollTop
+			if (then == "wheel") view.scrollDOM.dispatchEvent(new WheelEvent("wheel", {deltaY: 50, bubbles: true, cancelable: true}))
+			if (then == "claim") {
+				let host = view.scroller.host, claim = host.claimTouch
+				host.claimTouch = () => true
+				let init = {pointerId: 7, pointerType: "touch", clientX: 200, clientY: 300, bubbles: true, cancelable: true}
+				// No real pointer to capture.
+				let capture = view.scrollDOM.setPointerCapture
+				view.scrollDOM.setPointerCapture = () => {}
+				view.scrollDOM.dispatchEvent(new PointerEvent("pointerdown", init))
+				view.scrollDOM.setPointerCapture = capture
+				host.claimTouch = claim
+			}
+			resolve({over, after: view.scrollDOM.scrollTop - view.scrollTop})
+		}))
+	}), then)
+	let plain = await throwBack("nothing")
+	await t.settle()
+	check("thrown back, it scrolls on (nothing else happening)", plain.over < 0 && (await t.state()).top > 20, JSON.stringify({plain, end: await t.state()}))
+	let wheeled = await throwBack("wheel")
+	await t.settle()
+	await sleep(200)
+	let wheelEnd = await t.state()
+	check("the wheel takes over: no fling after it", wheeled.over < 0 && wheelEnd.top == 50, JSON.stringify({wheeled, wheelEnd}))
+	check("without the text jumping", wheeled.over == wheeled.after, JSON.stringify(wheeled))
+	let claimed = await throwBack("claim")
+	await t.settle()
+	let claimEnd = await t.state()
+	check("a touch taken by a selection handle: no fling under it", claimed.over < 0 && claimEnd.top === 0, JSON.stringify({claimed, claimEnd}))
+	await t.page.evaluate(() => view.scrollDOM.dispatchEvent(new PointerEvent("pointercancel", {pointerId: 7, pointerType: "touch", bubbles: true})))
+
 	// Live, and off means the edge stops the text.
 	await t.page.evaluate(() => { view.reconfigure({rubberBand: false}); view.scrollTop = 0 })
 	await t.down(200, 250)

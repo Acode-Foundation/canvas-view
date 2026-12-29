@@ -177,10 +177,16 @@ export class ScrollController {
 
 	get active() { return this.dragging || this.flinging }
 
-	/// Stop momentum. Content past an edge still has to spring back.
-	stop() {
+	/// Stop momentum. Content past an edge still has to spring back, but
+	/// then stays there: a bounce thrown back into the content would go
+	/// on as a fling under whatever took over (the wheel, a selection
+	/// handle).
+	stop(time = performance.now()) {
+		let host = this.host
 		this.flingX = this.flingY = null
 		this.flywheel = null
+		if (this.bounceY?.returns) this.bounceY = this.bounce(host.overscrollTop, 0, time, host.height)
+		if (this.bounceX?.returns) this.bounceX = this.bounce(host.overscrollLeft, 0, time, host.width)
 	}
 
 	/// Checked on the finger's samples and its release (no timer: see
@@ -246,7 +252,7 @@ export class ScrollController {
 		this.claimed = this.host.claimTouch(e.clientX, e.clientY, e)
 		// The fling stops where it was last drawn. A bounce does too,
 		// held by the finger, unless that's busy with something else.
-		this.stop()
+		this.stop(e.timeStamp)
 		if (!this.claimed) this.bounceX = this.bounceY = null
 		if (wasFlinging && !this.flinging) this.endScroll()
 		if (wasFlinging && !this.claimed) {
@@ -517,7 +523,7 @@ export class ScrollController {
 		this.wheelTimer = setTimeout(this.endWheel, WHEEL_GAP)
 		if (!g.own) return
 		e.preventDefault()
-		this.stop()
+		this.stop(e.timeStamp)
 		if (g.rail == Rail.Undecided) {
 			g.ax += Math.abs(dx)
 			g.ay += Math.abs(dy)
